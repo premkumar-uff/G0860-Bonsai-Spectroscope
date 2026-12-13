@@ -6,6 +6,12 @@
     height: 720,
     maxDelta: 0.05,
     particleCount: 30,
+    rhythm: {
+      bpm: 84,
+      perfectWindow: 0.075,
+      goodWindow: 0.18,
+      feedbackDuration: 1.2,
+    },
     startButton: { x: 458, y: 584, width: 364, height: 54 },
     titleButton: { x: 1102, y: 31, width: 116, height: 42 },
     retryButton: { x: 490, y: 566, width: 300, height: 48 },
@@ -37,8 +43,9 @@
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const keysDown = new Set();
   const keysPressed = new Set();
+  const keyPressedAt = new Map();
   const input = {
-    pointer: { x: -1, y: -1, down: false, justPressed: false },
+    pointer: { x: -1, y: -1, down: false, justPressed: false, timestamp: 0 },
   };
   const state = {
     scene: "title",
@@ -46,12 +53,22 @@
     particles: [],
     lockIndex: 0,
     completedLocks: 0,
+    rhythmOrigin: 0,
+    rhythmTime: 0,
+    rhythmNeedsSync: true,
     selectedBands: new Set(),
     errorBand: -1,
     errorUntil: 0,
     message: "Match the three dark lines in the target spectrum.",
     solved: false,
     successElapsed: 0,
+    rhythmStats: { total: 0, perfect: 0, good: 0, early: 0, late: 0 },
+    combo: 0,
+    bestCombo: 0,
+    comboPulse: 0,
+    timingFeedback: "",
+    timingOffset: 0,
+    timingFeedbackUntil: 0,
   };
 
   function resizeCanvas() {
@@ -88,6 +105,14 @@
     );
   }
 
+  function toSeconds(timestamp) {
+    const seconds = timestamp / 1000;
+    const now = performance.now() / 1000;
+    return Number.isFinite(seconds) && Math.abs(seconds - now) < 86400
+      ? seconds
+      : now;
+  }
+
   canvas.addEventListener("pointermove", pointerPosition);
   canvas.addEventListener("pointerleave", () => {
     if (!input.pointer.down) {
@@ -102,6 +127,7 @@
     canvas.setPointerCapture(event.pointerId);
     input.pointer.down = true;
     input.pointer.justPressed = true;
+    input.pointer.timestamp = toSeconds(event.timeStamp);
     event.preventDefault();
   });
   canvas.addEventListener("pointerup", (event) => {
@@ -116,13 +142,17 @@
     if (["Enter", "Space", "Escape"].includes(event.code)) {
       event.preventDefault();
     }
-    if (!event.repeat) keysPressed.add(event.code);
+    if (!event.repeat) {
+      keysPressed.add(event.code);
+      keyPressedAt.set(event.code, toSeconds(event.timeStamp));
+    }
     keysDown.add(event.code);
   });
   window.addEventListener("keyup", (event) => keysDown.delete(event.code));
   window.addEventListener("blur", () => {
     keysDown.clear();
     keysPressed.clear();
+    keyPressedAt.clear();
     input.pointer.down = false;
   });
   window.addEventListener("resize", resizeCanvas);
@@ -147,13 +177,13 @@
   }
   state.particles = makeParticles();
 
-  function enterScene(scene) {
+  function enterScene(scene, inputTime = performance.now() / 1000) {
     if (state.scene === scene) return;
     state.scene = scene;
     if (scene === "garden") {
-      restartProgression();
+      restartProgression(inputTime);
       status.textContent =
-        "Spectroscope active. Fire lock 1 of 4. Match its three dark absorption lines.";
+        `Spectroscope active. ${currentLock().name} lock 1 of ${CONFIG.locks.length}. Match its three dark absorption lines.`;
     } else {
       status.textContent = "Returned to the Bonsai Spectroscope title.";
     }
@@ -172,15 +202,27 @@
     state.successElapsed = 0;
   }
 
-  function restartProgression() {
+  function restartProgression(startTime = performance.now() / 1000) {
     state.lockIndex = 0;
     state.completedLocks = 0;
     resetPuzzle();
+    state.rhythmOrigin = startTime;
+    state.rhythmTime = 0;
+    state.rhythmNeedsSync = true;
+    state.rhythmStats = { total: 0, perfect: 0, good: 0, early: 0, late: 0 };
+    state.combo = 0;
+    state.bestCombo = 0;
+    state.comboPulse = 0;
+    state.timingFeedback = "";
+    state.timingOffset = 0;
+    state.timingFeedbackUntil = 0;
   }
 
   function replayCurrentLock() {
     state.completedLocks = Math.min(state.completedLocks, state.lockIndex);
     resetPuzzle();
+    state.combo = 0;
+    state.comboPulse = 0;
     status.textContent = `${currentLock().name} lock reset. Match its dark absorption lines.`;
   }
 
@@ -192,50 +234,136 @@
       `${currentLock().name} lock unlocked. Match its three dark absorption lines.`;
   }
 
-  function chooseBand(index) {
+  function classifyTiming(inputTime) {
+    const beatLength = 60 / CONFIG.rhythm.bpm;
+    const elapsed = Math.max(0, inputTime - state.rhythmOrigin);
+    const phase = ((elapsed % beatLength) + beatLength) % beatLength;
+    let offset = phase - beatLength / 2;
+    if (offset > beatLength / 2) offset -= beatLength;
+    if (offset < -beatLength / 2) offset += beatLength;
+    const distance = Math.abs(offset);
+    const judgment =
+      distance <= CONFIG.rhythm.perfectWindow
+        ? "perfect"
+        : distance <= CONFIG.rhythm.goodWindow
+          ? "good"
+          : offset < 0
+            ? "early"
+            : "late";
+    return { judgment, offset, elapsed };
+  }
+
+  function recordRhythmInput(judgment) {
+    state.rhythmStats.total += 1;
+    state.rhythmStats[judgment] += 1;
+  }
+
+  function rhythmAccuracy() {
+    return state.rhythmStats.total === 0
+      ? 0
+      : Math.round(
+          ((state.rhythmStats.perfect + state.rhythmStats.good) /
+            state.rhythmStats.total) *
+            100,
+        );
+  }
+
+  function formatTimingFeedback(judgment, offset) {
+    const milliseconds = Math.round(Math.abs(offset) * 1000);
+    const direction =
+      milliseconds < 8
+        ? "ON BEAT"
+        : offset < 0
+          ? `${milliseconds} MS EARLY`
+          : `${milliseconds} MS LATE`;
+    return `${judgment.toUpperCase()} · ${direction}`;
+  }
+
+  function announceRhythmInput() {
+    const accuracy = rhythmAccuracy();
+    const counts = state.rhythmStats;
+    status.textContent =
+      `${state.message} ${formatTimingFeedback(state.timingFeedback, state.timingOffset)}. ` +
+      `Combo ${state.combo}, best ${state.bestCombo}; accuracy ${accuracy}%. ` +
+      `Inputs ${counts.total}: perfect ${counts.perfect}, good ${counts.good}, early ${counts.early}, late ${counts.late}.`;
+  }
+
+  function showTimingFeedback(result) {
+    state.timingFeedback = result.judgment;
+    state.timingOffset = result.offset;
+    state.timingFeedbackUntil = result.elapsed + CONFIG.rhythm.feedbackDuration;
+  }
+
+  function chooseBand(index, inputTime) {
     if (state.scene !== "garden" || state.solved) return;
+    const timing = classifyTiming(inputTime);
+    recordRhythmInput(timing.judgment);
+    showTimingFeedback(timing);
+
     const lock = currentLock();
-    if (lock.targetBands.includes(index)) {
-      state.selectedBands.add(index);
-      state.errorBand = -1;
-      const progress = state.selectedBands.size;
-      if (progress === lock.targetBands.length) {
-        state.solved = true;
-        state.successElapsed = 0;
-        state.completedLocks = Math.max(state.completedLocks, state.lockIndex + 1);
-        state.message =
-          state.lockIndex === CONFIG.locks.length - 1
-            ? "All four elemental locks are open. The garden is restored!"
-            : `${lock.name} lock open. ${CONFIG.locks[state.lockIndex + 1].name} is unlocked!`;
-        status.textContent = state.message;
-      } else {
-        state.message = `${CONFIG.spectrum[index].name} line aligned · ${progress} of ${lock.targetBands.length}.`;
-        status.textContent = state.message;
-      }
+    if (!lock.targetBands.includes(index)) {
+      state.selectedBands.clear();
+      state.combo = 0;
+      state.comboPulse = 0;
+      state.errorBand = index;
+      state.errorUntil = state.elapsed + 0.8;
+      state.message = `${CONFIG.spectrum[index].name} is incorrect. This lock's attempt has reset.`;
+      announceRhythmInput();
       return;
     }
 
-    state.selectedBands.clear();
-    state.errorBand = index;
-    state.errorUntil = state.elapsed + 0.8;
-    state.message = `${CONFIG.spectrum[index].name} is incorrect. This lock's attempt has reset.`;
-    status.textContent = state.message;
+    if (timing.judgment !== "perfect" && timing.judgment !== "good") {
+      state.combo = 0;
+      state.comboPulse = 0;
+      state.errorBand = -1;
+      state.message =
+        `${timing.judgment.toUpperCase()} · ${CONFIG.spectrum[index].name} needs another beat.`;
+      announceRhythmInput();
+      return;
+    }
+
+    const isNewBand = !state.selectedBands.has(index);
+    state.selectedBands.add(index);
+    state.errorBand = -1;
+    if (isNewBand) {
+      state.combo += 1;
+      state.bestCombo = Math.max(state.bestCombo, state.combo);
+      state.comboPulse = 0.65;
+    }
+    const progress = state.selectedBands.size;
+    if (progress === lock.targetBands.length) {
+      state.solved = true;
+      state.successElapsed = 0;
+      state.completedLocks = Math.max(state.completedLocks, state.lockIndex + 1);
+      state.message =
+        state.lockIndex === CONFIG.locks.length - 1
+          ? "All four elemental locks are open. The garden is restored!"
+          : `${lock.name} lock open. ${CONFIG.locks[state.lockIndex + 1].name} is unlocked!`;
+    } else {
+      state.message = isNewBand
+        ? `${CONFIG.spectrum[index].name} line aligned · ${progress} of ${lock.targetBands.length}.`
+        : `${CONFIG.spectrum[index].name} line is already aligned.`;
+    }
+    announceRhythmInput();
   }
 
-  function update(deltaTime) {
+  function update(deltaTime, rhythmDelta, frameTime) {
     if (keysPressed.has("Escape") && state.scene !== "title") {
       enterScene("title");
     } else if (
       (keysPressed.has("Enter") || keysPressed.has("Space")) &&
       state.scene === "title"
     ) {
-      enterScene("garden");
+      const code = keysPressed.has("Enter") ? "Enter" : "Space";
+      enterScene("garden", keyPressedAt.get(code) ?? performance.now() / 1000);
     }
 
     if (state.scene === "garden") {
       if (state.solved && (keysPressed.has("Enter") || keysPressed.has("Space"))) {
+        const code = keysPressed.has("Enter") ? "Enter" : "Space";
+        const inputTime = keyPressedAt.get(code) ?? performance.now() / 1000;
         if (state.lockIndex === CONFIG.locks.length - 1) {
-          restartProgression();
+          restartProgression(inputTime);
           status.textContent = "New journey. Fire lock 1 of 4 is active.";
         } else {
           advanceLock();
@@ -243,9 +371,14 @@
       } else if (state.solved && keysPressed.has("KeyR")) {
         replayCurrentLock();
       } else if (!state.solved) {
-        for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
-          if (keysPressed.has(`Digit${index + 1}`) || keysPressed.has(`Numpad${index + 1}`)) {
-            chooseBand(index);
+        for (const code of keysPressed) {
+          const digit = code.startsWith("Digit")
+            ? Number(code.slice(5))
+            : code.startsWith("Numpad")
+              ? Number(code.slice(6))
+              : 0;
+          if (digit >= 1 && digit <= CONFIG.spectrum.length) {
+            chooseBand(digit - 1, keyPressedAt.get(code) ?? performance.now() / 1000);
           }
         }
       }
@@ -253,7 +386,7 @@
 
     if (input.pointer.justPressed) {
       if (state.scene === "title" && isInsideRect(input.pointer.x, input.pointer.y, CONFIG.startButton)) {
-        enterScene("garden");
+        enterScene("garden", input.pointer.timestamp);
       } else if (
         state.scene === "garden" &&
         isInsideRect(input.pointer.x, input.pointer.y, CONFIG.titleButton)
@@ -265,7 +398,7 @@
         isInsideRect(input.pointer.x, input.pointer.y, CONFIG.retryButton)
       ) {
         if (state.lockIndex === CONFIG.locks.length - 1) {
-          restartProgression();
+          restartProgression(input.pointer.timestamp);
           status.textContent = "New journey. Fire lock 1 of 4 is active.";
         } else {
           advanceLock();
@@ -275,7 +408,7 @@
         for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
           const button = { x: x + index * (width + gap), y, width, height };
           if (isInsideRect(input.pointer.x, input.pointer.y, button)) {
-            chooseBand(index);
+            chooseBand(index, input.pointer.timestamp);
             break;
           }
         }
@@ -283,6 +416,18 @@
     }
 
     state.elapsed += deltaTime;
+    if (state.scene === "garden") {
+      if (state.rhythmNeedsSync) {
+        state.rhythmTime = Math.max(0, frameTime - state.rhythmOrigin);
+        state.rhythmNeedsSync = false;
+      } else {
+        state.rhythmTime += rhythmDelta;
+      }
+    }
+    state.comboPulse = Math.max(0, state.comboPulse - deltaTime);
+    if (state.timingFeedback && state.rhythmTime >= state.timingFeedbackUntil) {
+      state.timingFeedback = "";
+    }
     if (!reducedMotion) {
       for (const particle of state.particles) {
         particle.y -= particle.speed * deltaTime;
@@ -306,6 +451,7 @@
     }
 
     keysPressed.clear();
+    keyPressedAt.clear();
     input.pointer.justPressed = false;
   }
 
@@ -936,6 +1082,31 @@
       context.fill();
     }
 
+    if (state.comboPulse > 0) {
+      context.globalAlpha = state.comboPulse * 0.3;
+      context.fillStyle = element.color;
+      context.beginPath();
+      context.roundRect(842, 256, 270, 17, 3);
+      context.fill();
+      context.globalAlpha = 1;
+    }
+
+    const accuracy = rhythmAccuracy();
+    context.fillStyle = "#e8dfc5";
+    context.font = "10px Georgia, serif";
+    context.fillText(
+      `COMBO ${state.combo} · BEST ${state.bestCombo} · ACC ${accuracy}%`,
+      846,
+      267,
+    );
+    context.fillStyle = "rgb(231 221 194 / 68%)";
+    context.font = "9px Georgia, serif";
+    context.fillText(
+      `IN ${state.rhythmStats.total}  ·  P ${state.rhythmStats.perfect}  G ${state.rhythmStats.good}  E ${state.rhythmStats.early}  L ${state.rhythmStats.late}`,
+      846,
+      282,
+    );
+
     if (state.solved && !reducedMotion) {
       const pulse = (Math.sin(state.successElapsed * 5) + 1) / 2;
       context.fillStyle = element.name === "Fire"
@@ -951,6 +1122,69 @@
     }
     drawElementSigil(element, 1151, 195, 25);
     drawLock(1151, 226, state.solved, element);
+  }
+
+  function drawRhythmIndicator() {
+    const track = { x: 420, y: 426, width: 440, height: 18 };
+    const beatLength = 60 / CONFIG.rhythm.bpm;
+    const phase = ((state.rhythmTime % beatLength) + beatLength) % beatLength / beatLength;
+    const idealX = track.x + track.width / 2;
+    const goodHalfWidth = (CONFIG.rhythm.goodWindow / beatLength) * track.width;
+    const perfectHalfWidth = (CONFIG.rhythm.perfectWindow / beatLength) * track.width;
+
+    context.textBaseline = "middle";
+    context.textAlign = "left";
+    context.fillStyle = "#e8dfc5";
+    context.font = "11px Georgia, serif";
+    context.fillText(`BEAT · ${CONFIG.rhythm.bpm} BPM`, track.x, 408);
+    context.textAlign = "right";
+    context.fillStyle = "rgb(231 221 194 / 70%)";
+    context.font = "10px Georgia, serif";
+    context.fillText("HIT THE GOLD LINE", track.x + track.width, 408);
+
+    context.fillStyle = "rgb(18 31 27 / 92%)";
+    context.beginPath();
+    context.roundRect(track.x, track.y, track.width, track.height, 9);
+    context.fill();
+
+    context.fillStyle = "rgb(230 198 116 / 20%)";
+    context.fillRect(idealX - goodHalfWidth, track.y + 2, goodHalfWidth * 2, track.height - 4);
+    context.fillStyle = "rgb(246 222 153 / 27%)";
+    context.fillRect(idealX - perfectHalfWidth, track.y + 2, perfectHalfWidth * 2, track.height - 4);
+
+    context.strokeStyle = "#f0d99b";
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(idealX, track.y - 7);
+    context.lineTo(idealX, track.y + track.height + 7);
+    context.stroke();
+
+    const pulseX = track.x + phase * track.width;
+    context.fillStyle = "rgb(250 236 193 / 23%)";
+    context.beginPath();
+    context.arc(pulseX, track.y + track.height / 2, 11, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = "#fff4d1";
+    context.beginPath();
+    context.arc(pulseX, track.y + track.height / 2, 5, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  function drawTimingFeedback() {
+    const feedbackColors = {
+      perfect: "#c5e5a5",
+      good: "#f0d99b",
+      early: "#78d2df",
+      late: "#f08c78",
+    };
+    const label = state.timingFeedback;
+    if (!label || state.rhythmTime >= state.timingFeedbackUntil) return;
+
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = feedbackColors[label];
+    context.font = "bold 13px Georgia, serif";
+    context.fillText(formatTimingFeedback(label, state.timingOffset), 640, 330);
   }
 
   function drawLockProgression() {
@@ -1079,7 +1313,7 @@
     context.textBaseline = "middle";
     context.fillStyle = "rgb(231 221 194 / 76%)";
     context.font = "11px Georgia, serif";
-    context.fillText("PHASE 03  ·  ELEMENTAL LOCKS", 640, 49);
+    context.fillText("PHASE 04  ·  RHYTHM & ELEMENTAL LOCKS", 640, 49);
     drawElementSigil(element, 420, 78, 35);
     context.fillStyle = element.color;
     context.font = "27px Georgia, serif";
@@ -1102,6 +1336,8 @@
         : "#e4ddc6";
     context.font = "15px Georgia, serif";
     context.fillText(state.message, 640, 308);
+    drawTimingFeedback();
+    drawRhythmIndicator();
 
     if (state.solved) {
       context.fillStyle = `${element.color}38`;
@@ -1239,9 +1475,14 @@
 
   let previousTime = 0;
   function gameLoop(timestamp) {
-    const deltaTime = Math.min((timestamp - previousTime) / 1000, CONFIG.maxDelta);
+    const rhythmDelta = previousTime === 0 ? 0 : Math.max(0, (timestamp - previousTime) / 1000);
+    const deltaTime = Math.min(rhythmDelta, CONFIG.maxDelta);
     previousTime = timestamp;
-    update(Number.isFinite(deltaTime) ? deltaTime : 0);
+    update(
+      Number.isFinite(deltaTime) ? deltaTime : 0,
+      Number.isFinite(rhythmDelta) ? rhythmDelta : 0,
+      timestamp / 1000,
+    );
     render();
     window.requestAnimationFrame(gameLoop);
   }
