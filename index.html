@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101c19">
+    <meta name="description" content="Enter Bonsai Spectroscope, a miniature world of light and rhythm.">
+    <title>Bonsai Spectroscope</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="game.js" defer></script>
+  </head>
+  <body>
+    <main class="game-shell">
+      <canvas
+        id="game-canvas"
+        width="1280"
+        height="720"
+        tabindex="0"
+        role="application"
+        aria-label="Bonsai Spectroscope. Press Enter or Space, or click Enter the Garden, to begin. Press Escape to return to the title."
+        aria-describedby="game-help"
+      >
+        Bonsai Spectroscope. Press Enter or Space to enter the garden.
+      </canvas>
+      <p class="visually-hidden" id="game-help">
+        Use Enter or Space to activate the on-screen action. Use Escape to return to the title.
+      </p>
+      <p class="visually-hidden" id="game-status" aria-live="polite"></p>
+    </main>
+  </body>
+</html>
