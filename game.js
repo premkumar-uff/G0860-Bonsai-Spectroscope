@@ -6,7 +6,20 @@
     height: 720,
     maxDelta: 0.05,
     particleCount: 30,
-    button: { x: 458, y: 584, width: 364, height: 54 },
+    startButton: { x: 458, y: 584, width: 364, height: 54 },
+    titleButton: { x: 1102, y: 31, width: 116, height: 42 },
+    retryButton: { x: 490, y: 566, width: 300, height: 48 },
+    bandButtons: { x: 207, y: 475, width: 112, height: 62, gap: 12 },
+    targetBands: [1, 3, 5],
+    spectrum: [
+      { name: "Violet", wavelength: "410 nm", color: "#a77aff" },
+      { name: "Blue", wavelength: "460 nm", color: "#668cff" },
+      { name: "Cyan", wavelength: "500 nm", color: "#55d9e8" },
+      { name: "Green", wavelength: "540 nm", color: "#76d879" },
+      { name: "Yellow", wavelength: "580 nm", color: "#f0d969" },
+      { name: "Orange", wavelength: "620 nm", color: "#f39b50" },
+      { name: "Red", wavelength: "660 nm", color: "#ed6672" },
+    ],
   });
 
   const canvas = document.querySelector("#game-canvas");
@@ -26,6 +39,12 @@
     scene: "title",
     elapsed: 0,
     particles: [],
+    selectedBands: new Set(),
+    errorBand: -1,
+    errorUntil: 0,
+    message: "Match the three dark lines in the target spectrum.",
+    solved: false,
+    successElapsed: 0,
   };
 
   function resizeCanvas() {
@@ -53,8 +72,7 @@
     input.pointer.y = ((event.clientY - bounds.top) / bounds.height) * CONFIG.height;
   }
 
-  function isInsideButton(x, y) {
-    const { button } = CONFIG;
+  function isInsideRect(x, y, button) {
     return (
       x >= button.x &&
       x <= button.x + button.width &&
@@ -125,14 +143,50 @@
   function enterScene(scene) {
     if (state.scene === scene) return;
     state.scene = scene;
-    status.textContent =
-      scene === "garden"
-        ? "The garden is open. Press Escape to return to the title."
-        : "Returned to the Bonsai Spectroscope title.";
+    if (scene === "garden") {
+      resetPuzzle();
+      status.textContent =
+        "Spectroscope active. Match the three dark absorption lines. Click a colored band or press 1 through 7.";
+    } else {
+      status.textContent = "Returned to the Bonsai Spectroscope title.";
+    }
+  }
+
+  function resetPuzzle() {
+    state.selectedBands.clear();
+    state.errorBand = -1;
+    state.errorUntil = 0;
+    state.message = "Match the three dark lines in the target spectrum.";
+    state.solved = false;
+    state.successElapsed = 0;
+  }
+
+  function chooseBand(index) {
+    if (state.scene !== "garden" || state.solved) return;
+    if (CONFIG.targetBands.includes(index)) {
+      state.selectedBands.add(index);
+      state.errorBand = -1;
+      const progress = state.selectedBands.size;
+      if (progress === CONFIG.targetBands.length) {
+        state.solved = true;
+        state.successElapsed = 0;
+        state.message = "The elemental lock is open. Spectrum aligned!";
+        status.textContent = state.message;
+      } else {
+        state.message = `${CONFIG.spectrum[index].name} line aligned · ${progress} of ${CONFIG.targetBands.length}.`;
+        status.textContent = state.message;
+      }
+      return;
+    }
+
+    state.errorBand = index;
+    state.errorUntil = state.elapsed + 0.8;
+    state.message = `${CONFIG.spectrum[index].name} is not an absorption line. Follow the dark gaps.`;
+    status.textContent = state.message;
   }
 
   function update(deltaTime) {
-    if (keysPressed.has("Escape") && state.scene === "garden") {
+    if (keysPressed.has("Escape") && state.scene !== "title") {
       enterScene("title");
     } else if (
       (keysPressed.has("Enter") || keysPressed.has("Space")) &&
@@ -141,15 +195,47 @@
       enterScene("garden");
     }
 
-    if (
-      input.pointer.justPressed &&
-      isInsideButton(input.pointer.x, input.pointer.y)
-    ) {
-      enterScene(state.scene === "title" ? "garden" : "title");
+    if (state.scene === "garden") {
+      for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
+        if (keysPressed.has(`Digit${index + 1}`) || keysPressed.has(`Numpad${index + 1}`)) {
+          chooseBand(index);
+        }
+      }
+      if (keysPressed.has("KeyR") && state.solved) {
+        resetPuzzle();
+        status.textContent = "Puzzle reset. Match the three dark absorption lines.";
+      }
     }
 
+    if (input.pointer.justPressed) {
+      if (state.scene === "title" && isInsideRect(input.pointer.x, input.pointer.y, CONFIG.startButton)) {
+        enterScene("garden");
+      } else if (
+        state.scene === "garden" &&
+        isInsideRect(input.pointer.x, input.pointer.y, CONFIG.titleButton)
+      ) {
+        enterScene("title");
+      } else if (
+        state.scene === "garden" &&
+        state.solved &&
+        isInsideRect(input.pointer.x, input.pointer.y, CONFIG.retryButton)
+      ) {
+        resetPuzzle();
+        status.textContent = "Puzzle reset. Match the three dark absorption lines.";
+      } else if (state.scene === "garden") {
+        const { x, y, width, height, gap } = CONFIG.bandButtons;
+        for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
+          const button = { x: x + index * (width + gap), y, width, height };
+          if (isInsideRect(input.pointer.x, input.pointer.y, button)) {
+            chooseBand(index);
+            break;
+          }
+        }
+      }
+    }
+
+    state.elapsed += deltaTime;
     if (!reducedMotion) {
-      state.elapsed += deltaTime;
       for (const particle of state.particles) {
         particle.y -= particle.speed * deltaTime;
         if (particle.y < 205) {
@@ -157,6 +243,18 @@
           particle.x = 80 + Math.random() * 1120;
         }
       }
+    }
+    if (state.errorBand !== -1 && state.elapsed >= state.errorUntil) {
+      state.errorBand = -1;
+      if (!state.solved) {
+        state.message = state.selectedBands.size
+          ? `${state.selectedBands.size} of ${CONFIG.targetBands.length} lines aligned.`
+          : "Match the three dark lines in the target spectrum.";
+        status.textContent = state.message;
+      }
+    }
+    if (state.solved && !reducedMotion) {
+      state.successElapsed += deltaTime;
     }
 
     keysPressed.clear();
@@ -450,9 +548,350 @@
     context.globalAlpha = 1;
   }
 
+  function drawLightSource() {
+    const glow = context.createRadialGradient(184, 405, 3, 184, 405, 82);
+    glow.addColorStop(0, "rgb(255 235 167 / 38%)");
+    glow.addColorStop(1, "rgb(255 235 167 / 0%)");
+    context.fillStyle = glow;
+    context.fillRect(100, 321, 168, 168);
+
+    context.fillStyle = "#554a34";
+    context.beginPath();
+    context.ellipse(184, 486, 34, 8, 0, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = "#a18a5c";
+    context.fillRect(178, 444, 12, 39);
+    context.fillStyle = "#786746";
+    context.beginPath();
+    context.moveTo(163, 447);
+    context.lineTo(170, 418);
+    context.quadraticCurveTo(184, 408, 198, 418);
+    context.lineTo(205, 447);
+    context.closePath();
+    context.fill();
+    context.strokeStyle = "#d8c28c";
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(165, 441);
+    context.quadraticCurveTo(184, 450, 203, 441);
+    context.stroke();
+    context.fillStyle = "#fff1bd";
+    context.beginPath();
+    context.ellipse(184, 428, 7, 13, 0, 0, Math.PI * 2);
+    context.fill();
+
+    const beam = context.createLinearGradient(200, 0, 568, 0);
+    beam.addColorStop(0, "rgb(255 237 176 / 8%)");
+    beam.addColorStop(0.35, "rgb(255 244 204 / 72%)");
+    beam.addColorStop(1, "rgb(255 251 227 / 96%)");
+    context.fillStyle = beam;
+    context.fillRect(200, 400, 368, 8);
+    context.fillStyle = "rgb(255 251 227 / 78%)";
+    context.fillRect(208, 403, 348, 2);
+
+    const pulseX = reducedMotion ? 378 : 211 + ((state.elapsed * 155) % 335);
+    context.fillStyle = "#fff8d8";
+    context.beginPath();
+    context.arc(pulseX, 404, 4, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  function drawDispersion() {
+    const prismX = 578;
+    const prismY = 404;
+    const spread = context.createLinearGradient(prismX, prismY, 1128, prismY);
+    spread.addColorStop(0, "rgb(255 255 255 / 27%)");
+    spread.addColorStop(1, "rgb(255 255 255 / 2%)");
+    context.fillStyle = spread;
+    context.beginPath();
+    context.moveTo(prismX, prismY);
+    context.lineTo(1136, 342);
+    context.lineTo(1136, 466);
+    context.closePath();
+    context.fill();
+
+    for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
+      const band = CONFIG.spectrum[index];
+      const endY = 350 + index * 18;
+      context.globalAlpha = state.solved ? 0.9 : 0.62;
+      context.strokeStyle = band.color;
+      context.lineWidth = state.selectedBands.has(index) ? 5 : 3;
+      context.beginPath();
+      context.moveTo(prismX + 30, prismY);
+      context.lineTo(1126, endY);
+      context.stroke();
+
+      if (!reducedMotion && !state.solved) {
+        const progress = (state.elapsed * 0.42 + index * 0.12) % 1;
+        const pulseX = prismX + 30 + progress * (1126 - prismX - 30);
+        const pulseY = prismY + progress * (endY - prismY);
+        context.fillStyle = "#fff9e6";
+        context.beginPath();
+        context.arc(pulseX, pulseY, 2.5, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+    context.globalAlpha = 1;
+
+    context.save();
+    context.translate(prismX, prismY);
+    context.fillStyle = "rgb(225 232 218 / 24%)";
+    context.strokeStyle = "#e8dfc5";
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(-27, -31);
+    context.lineTo(25, 0);
+    context.lineTo(-27, 31);
+    context.lineTo(-9, 0);
+    context.closePath();
+    context.fill();
+    context.stroke();
+    context.strokeStyle = "rgb(255 255 255 / 65%)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(-27, -31);
+    context.lineTo(-9, 0);
+    context.lineTo(-27, 31);
+    context.moveTo(-9, 0);
+    context.lineTo(25, 0);
+    context.stroke();
+    context.restore();
+
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = "#ede4c9";
+    context.font = "12px Georgia, serif";
+    context.fillText("PRISM", prismX, 449);
+  }
+
+  function drawPanel(x, y, width, height) {
+    context.fillStyle = "rgb(18 31 27 / 88%)";
+    context.strokeStyle = "rgb(204 187 137 / 52%)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(x, y, width, height, 5);
+    context.fill();
+    context.stroke();
+  }
+
+  function drawTargetPanel() {
+    drawPanel(76, 158, 430, 119);
+    context.textAlign = "left";
+    context.textBaseline = "middle";
+    context.fillStyle = "#e8dfc5";
+    context.font = "13px Georgia, serif";
+    context.fillText("TARGET ABSORPTION LINES", 96, 180);
+    context.fillStyle = "rgb(231 221 194 / 68%)";
+    context.font = "11px Georgia, serif";
+    context.fillText("Select the colored bands beneath its dark gaps", 96, 198);
+
+    const x = 96;
+    const y = 211;
+    const width = 386;
+    const bandWidth = width / CONFIG.spectrum.length;
+    for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
+      context.fillStyle = CONFIG.spectrum[index].color;
+      context.fillRect(x + index * bandWidth, y, bandWidth - 2, 20);
+      if (CONFIG.targetBands.includes(index)) {
+        context.fillStyle = "#18211d";
+        context.fillRect(x + index * bandWidth + bandWidth * 0.43, y - 2, 5, 24);
+      }
+      context.fillStyle = "#d8cfb4";
+      context.textAlign = "center";
+      context.font = "10px Georgia, serif";
+      context.fillText(String(index + 1), x + index * bandWidth + bandWidth / 2, 246);
+    }
+  }
+
+  function drawLock(x, y, unlocked) {
+    const color = unlocked ? "#a8d58a" : "#c8b880";
+    context.strokeStyle = color;
+    context.lineWidth = 4;
+    context.beginPath();
+    context.arc(x, y - 5, 12, Math.PI, 0);
+    context.lineTo(x + 12, y + 10);
+    context.stroke();
+
+    context.fillStyle = unlocked ? "#456747" : "#70644a";
+    context.strokeStyle = color;
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.roundRect(x - 20, y + 2, 40, 30, 4);
+    context.fill();
+    context.stroke();
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(x, y + 13, 3, 0, Math.PI * 2);
+    context.fill();
+    context.fillRect(x - 1.5, y + 14, 3, 7);
+  }
+
+  function drawProgressPanel() {
+    drawPanel(824, 158, 380, 119);
+    context.textAlign = "left";
+    context.textBaseline = "middle";
+    context.fillStyle = "#e8dfc5";
+    context.font = "13px Georgia, serif";
+    context.fillText("MOSS ELEMENTAL LOCK", 846, 180);
+    context.fillStyle = "rgb(231 221 194 / 70%)";
+    context.font = "11px Georgia, serif";
+    context.fillText("LINES ALIGNED", 846, 205);
+    context.fillStyle = "#f0e5c9";
+    context.font = "21px Georgia, serif";
+    context.fillText(`${state.selectedBands.size} / ${CONFIG.targetBands.length}`, 846, 232);
+
+    const progressX = 906;
+    for (let index = 0; index < CONFIG.targetBands.length; index += 1) {
+      const complete = index < state.selectedBands.size;
+      context.fillStyle = complete ? "#a8d58a" : "rgb(220 213 188 / 19%)";
+      context.beginPath();
+      context.roundRect(progressX + index * 48, 222, 38, 13, 3);
+      context.fill();
+    }
+
+    if (state.solved && !reducedMotion) {
+      const pulse = (Math.sin(state.successElapsed * 5) + 1) / 2;
+      context.fillStyle = `rgba(168, 213, 138, ${0.08 + pulse * 0.22})`;
+      context.beginPath();
+      context.arc(1151, 218, 38 + pulse * 8, 0, Math.PI * 2);
+      context.fill();
+    }
+    drawLock(1151, 203, state.solved);
+  }
+
+  function drawBandButtons() {
+    const { x, y, width, height, gap } = CONFIG.bandButtons;
+    for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
+      const band = CONFIG.spectrum[index];
+      const buttonX = x + index * (width + gap);
+      const selected = state.selectedBands.has(index);
+      const incorrect = state.errorBand === index;
+      const hovered = isInsideRect(input.pointer.x, input.pointer.y, {
+        x: buttonX,
+        y,
+        width,
+        height,
+      });
+
+      context.fillStyle = selected
+        ? "rgb(41 66 48 / 96%)"
+        : hovered
+          ? "rgb(53 59 44 / 96%)"
+          : "rgb(22 37 32 / 96%)";
+      context.strokeStyle = incorrect ? "#e77770" : selected ? "#b6d790" : band.color;
+      context.lineWidth = selected || hovered || incorrect ? 2 : 1;
+      context.beginPath();
+      context.roundRect(buttonX, y, width, height, 5);
+      context.fill();
+      context.stroke();
+
+      context.fillStyle = band.color;
+      context.fillRect(buttonX + 2, y + 2, width - 4, 7);
+      context.textAlign = "left";
+      context.textBaseline = "middle";
+      context.fillStyle = "#e4dcc5";
+      context.font = "11px Georgia, serif";
+      context.fillText(String(index + 1), buttonX + 9, y + 20);
+
+      context.textAlign = "center";
+      context.fillStyle = "#f2ead5";
+      context.font = "14px Georgia, serif";
+      context.fillText(band.name, buttonX + width / 2, y + 36);
+      context.fillStyle = "rgb(232 222 196 / 75%)";
+      context.font = "10px Georgia, serif";
+      context.fillText(band.wavelength, buttonX + width / 2, y + 52);
+
+      if (selected) {
+        context.fillStyle = "#c8e8a9";
+        context.font = "bold 12px Georgia, serif";
+        context.textAlign = "right";
+        context.fillText("✓", buttonX + width - 8, y + 20);
+      } else if (incorrect) {
+        context.fillStyle = "#f1a39a";
+        context.font = "10px Georgia, serif";
+        context.textAlign = "right";
+        context.fillText("NO LINE", buttonX + width - 7, y + 20);
+      }
+    }
+  }
+
+  function drawGameplay() {
+    drawLightSource();
+    drawDispersion();
+    drawPanel(343, 35, 594, 96);
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = "#d8c28c";
+    context.font = "11px Georgia, serif";
+    context.fillText("PHASE 02  ·  LIGHT ALIGNMENT", 640, 57);
+    context.fillStyle = "#f2e8cc";
+    context.font = "27px Georgia, serif";
+    context.fillText("ALIGN THE SPECTRUM", 640, 85);
+    context.fillStyle = "#ded7bd";
+    context.font = "13px Georgia, serif";
+    context.fillText("Find the three dark lines, then select their matching colors.", 640, 111);
+
+    drawTargetPanel();
+    drawProgressPanel();
+    drawBandButtons();
+
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = state.solved
+      ? "#c7e4a6"
+      : state.errorBand !== -1
+        ? "#f0a39a"
+        : "#e4ddc6";
+    context.font = "15px Georgia, serif";
+    context.fillText(state.message, 640, 308);
+
+    if (state.solved) {
+      context.fillStyle = "rgb(36 57 39 / 42%)";
+      context.beginPath();
+      context.arc(640, 388, 78 + (reducedMotion ? 0 : (state.successElapsed % 1.5) * 9), 0, Math.PI * 2);
+      context.fill();
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillStyle = "#d5ecb5";
+      context.font = "17px Georgia, serif";
+      context.fillText("SPECTRUM RESTORED", 640, 377);
+      context.fillStyle = "#f2e8cc";
+      context.font = "12px Georgia, serif";
+      context.fillText("The garden answers in light.", 640, 399);
+
+      const { x, y, width, height } = CONFIG.retryButton;
+      context.fillStyle = "#314a38";
+      context.strokeStyle = "#b6d790";
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.roundRect(x, y, width, height, 4);
+      context.fill();
+      context.stroke();
+      context.fillStyle = "#e2efca";
+      context.font = "13px Georgia, serif";
+      context.fillText("PLAY AGAIN  ·  R", x + width / 2, y + height / 2);
+    } else {
+      context.fillStyle = "rgb(238 229 202 / 82%)";
+      context.font = "12px Georgia, serif";
+      context.fillText("CLICK A COLOR  ·  OR PRESS 1–7", 640, 558);
+    }
+
+    const { x, y, width, height } = CONFIG.titleButton;
+    context.fillStyle = "rgb(22 37 32 / 92%)";
+    context.strokeStyle = "rgb(204 187 137 / 68%)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(x, y, width, height, 4);
+    context.fill();
+    context.stroke();
+    context.fillStyle = "#e8dfc5";
+    context.font = "11px Georgia, serif";
+    context.fillText("TITLE  ·  ESC", x + width / 2, y + height / 2);
+  }
+
   function drawButton() {
-    const { x, y, width, height } = CONFIG.button;
-    const hovered = isInsideButton(input.pointer.x, input.pointer.y);
+    const { x, y, width, height } = CONFIG.startButton;
+    const hovered = isInsideRect(input.pointer.x, input.pointer.y, CONFIG.startButton);
     context.fillStyle = hovered ? "#34483b" : "#263b32";
     context.strokeStyle = hovered ? "#e5cb8e" : "#b7a16d";
     context.lineWidth = 1.5;
@@ -497,23 +936,12 @@
     context.stroke();
   }
 
-  function drawGardenMessage() {
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.fillStyle = "#f2e8cc";
-    context.font = "32px Georgia, serif";
-    context.fillText("THE GARDEN IS YOURS", 640, 128);
-    context.fillStyle = "#d7d2b7";
-    context.font = "18px Georgia, serif";
-    context.fillText("A quiet place for light and rhythm.", 640, 169);
-  }
-
   function drawInstructions() {
     context.textAlign = "center";
     context.textBaseline = "middle";
     context.fillStyle = "rgb(238 229 202 / 82%)";
-    context.font = "13px Georgia, serif";
-    context.fillText("PRESS ENTER  ·  OR CLICK", 640, 684);
+    context.font = "12px Georgia, serif";
+    context.fillText("PRESS ENTER  ·  CLICK ENTER THE GARDEN", 640, 684);
   }
 
   function render() {
@@ -527,10 +955,10 @@
     if (state.scene === "title") {
       drawTitle();
       drawInstructions();
+      drawButton();
     } else {
-      drawGardenMessage();
+      drawGameplay();
     }
-    drawButton();
   }
 
   let previousTime = 0;
