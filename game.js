@@ -14,6 +14,7 @@
     },
     startButton: { x: 458, y: 584, width: 364, height: 54 },
     titleButton: { x: 1102, y: 31, width: 116, height: 42 },
+    audioButton: { x: 963, y: 31, width: 126, height: 42 },
     retryButton: { x: 490, y: 566, width: 300, height: 48 },
     bandButtons: { x: 207, y: 475, width: 112, height: 62, gap: 12 },
     locks: [
@@ -56,6 +57,7 @@
     rhythmOrigin: 0,
     rhythmTime: 0,
     rhythmNeedsSync: true,
+    lastScheduledAudioBeat: -2,
     selectedBands: new Set(),
     errorBand: -1,
     errorUntil: 0,
@@ -70,6 +72,297 @@
     timingOffset: 0,
     timingFeedbackUntil: 0,
   };
+
+  function createAudioManager() {
+    const masterVolume = 0.14;
+    let audioContext = null;
+    let masterGain = null;
+    const activeVoices = new Set();
+    let muted = false;
+    let unavailable = false;
+    let blocked = false;
+    let active = false;
+    let resumePending = false;
+    let suspendPending = false;
+    let suspendRequested = false;
+
+    function setUnavailable(message) {
+      unavailable = true;
+      blocked = false;
+      status.textContent = message;
+    }
+
+    function ensureContext() {
+      if (audioContext || unavailable) return Boolean(audioContext);
+      const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextConstructor) {
+        setUnavailable("Web Audio is unavailable in this browser; the game remains playable.");
+        return false;
+      }
+
+      try {
+        audioContext = new AudioContextConstructor();
+        masterGain = audioContext.createGain();
+        masterGain.gain.value = muted ? 0 : masterVolume;
+        masterGain.connect(audioContext.destination);
+      } catch (error) {
+        audioContext = null;
+        masterGain = null;
+        setUnavailable("Audio could not be initialized; the game remains playable.");
+        return false;
+      }
+      return true;
+    }
+
+    function suspend() {
+      suspendRequested = true;
+      if (!audioContext || audioContext.state === "suspended" || suspendPending || resumePending) {
+        return;
+      }
+
+      suspendPending = true;
+      try {
+        audioContext.suspend().then(
+          () => {
+            suspendPending = false;
+            if (active && !muted) resume();
+          },
+          () => {
+            suspendPending = false;
+            blocked = true;
+            status.textContent = "Audio could not pause cleanly; sound controls can retry it.";
+          },
+        );
+      } catch (error) {
+        suspendPending = false;
+        blocked = true;
+        status.textContent = "Audio could not pause cleanly; sound controls can retry it.";
+      }
+    }
+
+    function stopActiveVoices() {
+      for (const voice of activeVoices) {
+        voice.oscillator.onended = null;
+        try {
+          voice.oscillator.stop();
+        } catch (error) {
+          setUnavailable("Audio could not stop cleanly; the game remains playable.");
+        }
+        voice.oscillator.disconnect();
+        voice.envelope.disconnect();
+      }
+      activeVoices.clear();
+    }
+
+    function resume(force = false) {
+      if (
+        !audioContext ||
+        unavailable ||
+        muted ||
+        (!active && !force) ||
+        audioContext.state === "running" ||
+        resumePending
+      ) {
+        return;
+      }
+
+      suspendRequested = false;
+      resumePending = true;
+      try {
+        audioContext.resume().then(
+          () => {
+            resumePending = false;
+            blocked = false;
+            if (suspendRequested) suspend();
+          },
+          () => {
+            resumePending = false;
+            blocked = true;
+            status.textContent = "Audio could not resume; click the sound control to retry.";
+          },
+        );
+      } catch (error) {
+        resumePending = false;
+        blocked = true;
+        status.textContent = "Audio could not resume; click the sound control to retry.";
+      }
+    }
+
+    function unlock() {
+      if (!ensureContext()) return;
+      if (!muted && active) resume(true);
+    }
+
+    function setActive(nextActive) {
+      active = nextActive;
+      if (active && !muted) resume();
+      else {
+        stopActiveVoices();
+        suspend();
+      }
+    }
+
+    function toggle() {
+      if (unavailable) {
+        status.textContent = "Web Audio is unavailable; the game remains playable.";
+        return;
+      }
+      if (blocked) {
+        unlock();
+        return;
+      }
+
+      muted = !muted;
+      if (masterGain && audioContext) {
+        const now = audioContext.currentTime;
+        masterGain.gain.cancelScheduledValues(now);
+        masterGain.gain.setTargetAtTime(muted ? 0 : masterVolume, now, 0.025);
+      }
+      status.textContent = muted ? "Sound muted." : "Sound on.";
+      if (muted) {
+        stopActiveVoices();
+        suspend();
+      } else {
+        unlock();
+      }
+    }
+
+    function note(frequency, duration, waveform, volume, delay = 0, endFrequency = frequency) {
+      if (!audioContext || !masterGain || muted || unavailable) return;
+      let oscillator;
+      let envelope;
+      let voice;
+      try {
+        const start = audioContext.currentTime + Math.max(0, delay);
+        oscillator = audioContext.createOscillator();
+        envelope = audioContext.createGain();
+        voice = { oscillator, envelope };
+        activeVoices.add(voice);
+        oscillator.type = waveform;
+        oscillator.frequency.setValueAtTime(frequency, start);
+        if (endFrequency !== frequency) {
+          oscillator.frequency.exponentialRampToValueAtTime(Math.max(20, endFrequency), start + duration);
+        }
+        const attack = Math.min(0.018, duration * 0.2);
+        envelope.gain.setValueAtTime(0.0001, start);
+        envelope.gain.exponentialRampToValueAtTime(Math.max(0.0002, volume), start + attack);
+        envelope.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+        oscillator.connect(envelope);
+        envelope.connect(masterGain);
+        oscillator.onended = () => {
+          activeVoices.delete(voice);
+          oscillator.disconnect();
+          envelope.disconnect();
+        };
+        oscillator.start(start);
+        oscillator.stop(start + duration + 0.025);
+      } catch (error) {
+        if (voice) activeVoices.delete(voice);
+        oscillator?.disconnect();
+        envelope?.disconnect();
+        setUnavailable("Audio playback failed; the game remains playable.");
+      }
+    }
+
+    function play(effect, detail = 0, delay = 0) {
+      if (!active || muted || unavailable || !audioContext) return;
+      switch (effect) {
+        case "activate":
+          note(392, 0.15, "sine", 0.055, delay);
+          note(523, 0.16, "triangle", 0.047, delay + 0.11);
+          note(659, 0.22, "sine", 0.042, delay + 0.22);
+          break;
+        case "band": {
+          const notes = [392, 440, 494, 523, 587, 659, 740];
+          note(notes[detail] ?? 523, 0.075, "sine", 0.045, delay);
+          break;
+        }
+        case "perfect":
+          note(784, 0.13, "triangle", 0.095, delay);
+          note(988, 0.14, "sine", 0.078, delay + 0.09);
+          note(1175, 0.2, "sine", 0.062, delay + 0.18);
+          break;
+        case "good":
+          note(659, 0.12, "triangle", 0.062, delay);
+          note(784, 0.15, "sine", 0.044, delay + 0.09);
+          break;
+        case "early":
+          note(523, 0.17, "sine", 0.052, delay, 392);
+          break;
+        case "late":
+          note(294, 0.17, "triangle", 0.052, delay, 392);
+          break;
+        case "incorrect":
+          note(196, 0.2, "triangle", 0.065, delay, 147);
+          break;
+        case "unlock": {
+          const elementNotes = {
+            Fire: [392, 523, 659],
+            Water: [349, 440, 587],
+            Earth: [262, 330, 392],
+            Air: [440, 587, 784],
+          };
+          const notes = elementNotes[detail] ?? elementNotes.Earth;
+          notes.forEach((value, index) => {
+            note(
+              value,
+              index === 2 ? 0.3 : 0.23,
+              index === 1 ? "triangle" : "sine",
+              [0.062, 0.048, 0.055][index],
+              delay + index * 0.14,
+            );
+          });
+          break;
+        }
+        case "victory": {
+          const notes = [523, 659, 784, 1047];
+          const volumes = [0.075, 0.066, 0.06, 0.072];
+          notes.forEach((value, index) => {
+            note(
+              value,
+              index === 3 ? 0.3 : 0.17,
+              "sine",
+              volumes[index],
+              delay + index * 0.09,
+            );
+          });
+          break;
+        }
+        case "restart":
+          note(392, 0.16, "triangle", 0.055, delay, 262);
+          break;
+        case "pulse":
+          note(
+            detail % 4 === 0 ? 784 : 587,
+            0.055,
+            "sine",
+            detail % 4 === 0 ? 0.018 : 0.012,
+            delay,
+          );
+          break;
+        default:
+          break;
+      }
+    }
+
+    return {
+      unlock,
+      setActive,
+      toggle,
+      play,
+      isEnabled: () => Boolean(audioContext && active && !muted && !unavailable),
+      label: () => unavailable
+        ? "AUDIO N/A"
+        : blocked
+          ? "SOUND RETRY"
+          : muted
+            ? "SOUND MUTED"
+            : "SOUND ON",
+      isMuted: () => muted,
+    };
+  }
+
+  const audioManager = createAudioManager();
 
   function resizeCanvas() {
     const bounds = canvas.getBoundingClientRect();
@@ -128,6 +421,7 @@
     input.pointer.down = true;
     input.pointer.justPressed = true;
     input.pointer.timestamp = toSeconds(event.timeStamp);
+    audioManager.unlock();
     event.preventDefault();
   });
   canvas.addEventListener("pointerup", (event) => {
@@ -142,6 +436,7 @@
     if (["Enter", "Space", "Escape"].includes(event.code)) {
       event.preventDefault();
     }
+    audioManager.unlock();
     if (!event.repeat) {
       keysPressed.add(event.code);
       keyPressedAt.set(event.code, toSeconds(event.timeStamp));
@@ -154,6 +449,15 @@
     keysPressed.clear();
     keyPressedAt.clear();
     input.pointer.down = false;
+    audioManager.setActive(false);
+  });
+  window.addEventListener("focus", () => {
+    if (state.scene === "garden" && document.visibilityState === "visible") {
+      audioManager.setActive(true);
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    audioManager.setActive(state.scene === "garden" && document.visibilityState === "visible");
   });
   window.addEventListener("resize", resizeCanvas);
   window.visualViewport?.addEventListener("resize", resizeCanvas);
@@ -180,10 +484,12 @@
   function enterScene(scene, inputTime = performance.now() / 1000) {
     if (state.scene === scene) return;
     state.scene = scene;
+    audioManager.setActive(scene === "garden");
     if (scene === "garden") {
       restartProgression(inputTime);
       status.textContent =
         `Spectroscope active. ${currentLock().name} lock 1 of ${CONFIG.locks.length}. Match its three dark absorption lines.`;
+      audioManager.play("activate");
     } else {
       status.textContent = "Returned to the Bonsai Spectroscope title.";
     }
@@ -209,6 +515,7 @@
     state.rhythmOrigin = startTime;
     state.rhythmTime = 0;
     state.rhythmNeedsSync = true;
+    state.lastScheduledAudioBeat = -2;
     state.rhythmStats = { total: 0, perfect: 0, good: 0, early: 0, late: 0 };
     state.combo = 0;
     state.bestCombo = 0;
@@ -224,6 +531,7 @@
     state.combo = 0;
     state.comboPulse = 0;
     status.textContent = `${currentLock().name} lock reset. Match its dark absorption lines.`;
+    audioManager.play("restart");
   }
 
   function advanceLock() {
@@ -302,6 +610,7 @@
 
     const lock = currentLock();
     if (!lock.targetBands.includes(index)) {
+      audioManager.play("incorrect");
       state.selectedBands.clear();
       state.combo = 0;
       state.comboPulse = 0;
@@ -312,7 +621,9 @@
       return;
     }
 
+    audioManager.play("band", index);
     if (timing.judgment !== "perfect" && timing.judgment !== "good") {
+      audioManager.play(timing.judgment);
       state.combo = 0;
       state.comboPulse = 0;
       state.errorBand = -1;
@@ -322,6 +633,7 @@
       return;
     }
 
+    audioManager.play(timing.judgment);
     const isNewBand = !state.selectedBands.has(index);
     state.selectedBands.add(index);
     state.errorBand = -1;
@@ -339,12 +651,33 @@
         state.lockIndex === CONFIG.locks.length - 1
           ? "All four elemental locks are open. The garden is restored!"
           : `${lock.name} lock open. ${CONFIG.locks[state.lockIndex + 1].name} is unlocked!`;
+      audioManager.play(
+        state.lockIndex === CONFIG.locks.length - 1 ? "victory" : "unlock",
+        lock.name,
+        0.12,
+      );
     } else {
       state.message = isNewBand
         ? `${CONFIG.spectrum[index].name} line aligned · ${progress} of ${lock.targetBands.length}.`
         : `${CONFIG.spectrum[index].name} line is already aligned.`;
     }
     announceRhythmInput();
+  }
+
+  function scheduleRhythmPulse() {
+    if (state.scene !== "garden" || !audioManager.isEnabled()) return;
+    const beatLength = 60 / CONFIG.rhythm.bpm;
+    const nextBeat = Math.floor((state.rhythmTime - beatLength / 2) / beatLength) + 1;
+    const beatTime = beatLength / 2 + nextBeat * beatLength;
+    const delay = beatTime - state.rhythmTime;
+    if (
+      nextBeat > state.lastScheduledAudioBeat &&
+      delay >= 0 &&
+      delay <= 0.11
+    ) {
+      state.lastScheduledAudioBeat = nextBeat;
+      audioManager.play("pulse", nextBeat, delay);
+    }
   }
 
   function update(deltaTime, rhythmDelta, frameTime) {
@@ -358,12 +691,18 @@
       enterScene("garden", keyPressedAt.get(code) ?? performance.now() / 1000);
     }
 
+    if (keysPressed.has("KeyM")) {
+      audioManager.toggle();
+      if (state.scene !== "garden") audioManager.setActive(false);
+    }
+
     if (state.scene === "garden") {
       if (state.solved && (keysPressed.has("Enter") || keysPressed.has("Space"))) {
         const code = keysPressed.has("Enter") ? "Enter" : "Space";
         const inputTime = keyPressedAt.get(code) ?? performance.now() / 1000;
         if (state.lockIndex === CONFIG.locks.length - 1) {
           restartProgression(inputTime);
+          audioManager.play("restart");
           status.textContent = "New journey. Fire lock 1 of 4 is active.";
         } else {
           advanceLock();
@@ -385,7 +724,10 @@
     }
 
     if (input.pointer.justPressed) {
-      if (state.scene === "title" && isInsideRect(input.pointer.x, input.pointer.y, CONFIG.startButton)) {
+      if (isInsideRect(input.pointer.x, input.pointer.y, CONFIG.audioButton)) {
+        audioManager.toggle();
+        if (state.scene !== "garden") audioManager.setActive(false);
+      } else if (state.scene === "title" && isInsideRect(input.pointer.x, input.pointer.y, CONFIG.startButton)) {
         enterScene("garden", input.pointer.timestamp);
       } else if (
         state.scene === "garden" &&
@@ -399,6 +741,7 @@
       ) {
         if (state.lockIndex === CONFIG.locks.length - 1) {
           restartProgression(input.pointer.timestamp);
+          audioManager.play("restart");
           status.textContent = "New journey. Fire lock 1 of 4 is active.";
         } else {
           advanceLock();
@@ -424,6 +767,7 @@
         state.rhythmTime += rhythmDelta;
       }
     }
+    scheduleRhythmPulse();
     state.comboPulse = Math.max(0, state.comboPulse - deltaTime);
     if (state.timingFeedback && state.rhythmTime >= state.timingFeedbackUntil) {
       state.timingFeedback = "";
@@ -1453,7 +1797,27 @@
     context.textBaseline = "middle";
     context.fillStyle = "rgb(238 229 202 / 82%)";
     context.font = "12px Georgia, serif";
-    context.fillText("PRESS ENTER  ·  CLICK ENTER THE GARDEN", 640, 684);
+    context.fillText("PRESS ENTER  ·  CLICK ENTER THE GARDEN  ·  M TO TOGGLE SOUND", 640, 684);
+  }
+
+  function drawAudioButton() {
+    const { x, y, width, height } = CONFIG.audioButton;
+    const hovered = isInsideRect(input.pointer.x, input.pointer.y, CONFIG.audioButton);
+    const label = audioManager.label();
+    context.fillStyle = hovered ? "rgb(52 72 59 / 98%)" : "rgb(22 37 32 / 92%)";
+    context.strokeStyle = audioManager.isMuted()
+      ? "rgb(204 187 137 / 52%)"
+      : "rgb(204 187 137 / 78%)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(x, y, width, height, 4);
+    context.fill();
+    context.stroke();
+    context.fillStyle = audioManager.isMuted() ? "#b9ad91" : "#e8dfc5";
+    context.font = "11px Georgia, serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(label, x + width / 2, y + height / 2);
   }
 
   function render() {
@@ -1471,6 +1835,7 @@
     } else {
       drawGameplay();
     }
+    drawAudioButton();
   }
 
   let previousTime = 0;
