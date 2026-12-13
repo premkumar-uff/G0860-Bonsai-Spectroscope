@@ -10,7 +10,12 @@
     titleButton: { x: 1102, y: 31, width: 116, height: 42 },
     retryButton: { x: 490, y: 566, width: 300, height: 48 },
     bandButtons: { x: 207, y: 475, width: 112, height: 62, gap: 12 },
-    targetBands: [1, 3, 5],
+    locks: [
+      { name: "Fire", color: "#f0a255", targetBands: [0, 2, 6] },
+      { name: "Water", color: "#63cbe1", targetBands: [1, 3, 5] },
+      { name: "Earth", color: "#91ad6b", targetBands: [0, 3, 6] },
+      { name: "Air", color: "#c6d6e8", targetBands: [2, 4, 5] },
+    ],
     spectrum: [
       { name: "Violet", wavelength: "410 nm", color: "#a77aff" },
       { name: "Blue", wavelength: "460 nm", color: "#668cff" },
@@ -39,6 +44,8 @@
     scene: "title",
     elapsed: 0,
     particles: [],
+    lockIndex: 0,
+    completedLocks: 0,
     selectedBands: new Set(),
     errorBand: -1,
     errorUntil: 0,
@@ -144,12 +151,16 @@
     if (state.scene === scene) return;
     state.scene = scene;
     if (scene === "garden") {
-      resetPuzzle();
+      restartProgression();
       status.textContent =
-        "Spectroscope active. Match the three dark absorption lines. Click a colored band or press 1 through 7.";
+        "Spectroscope active. Fire lock 1 of 4. Match its three dark absorption lines.";
     } else {
       status.textContent = "Returned to the Bonsai Spectroscope title.";
     }
+  }
+
+  function currentLock() {
+    return CONFIG.locks[state.lockIndex];
   }
 
   function resetPuzzle() {
@@ -161,27 +172,53 @@
     state.successElapsed = 0;
   }
 
+  function restartProgression() {
+    state.lockIndex = 0;
+    state.completedLocks = 0;
+    resetPuzzle();
+  }
+
+  function replayCurrentLock() {
+    state.completedLocks = Math.min(state.completedLocks, state.lockIndex);
+    resetPuzzle();
+    status.textContent = `${currentLock().name} lock reset. Match its dark absorption lines.`;
+  }
+
+  function advanceLock() {
+    if (!state.solved || state.lockIndex >= CONFIG.locks.length - 1) return;
+    state.lockIndex += 1;
+    resetPuzzle();
+    status.textContent =
+      `${currentLock().name} lock unlocked. Match its three dark absorption lines.`;
+  }
+
   function chooseBand(index) {
     if (state.scene !== "garden" || state.solved) return;
-    if (CONFIG.targetBands.includes(index)) {
+    const lock = currentLock();
+    if (lock.targetBands.includes(index)) {
       state.selectedBands.add(index);
       state.errorBand = -1;
       const progress = state.selectedBands.size;
-      if (progress === CONFIG.targetBands.length) {
+      if (progress === lock.targetBands.length) {
         state.solved = true;
         state.successElapsed = 0;
-        state.message = "The elemental lock is open. Spectrum aligned!";
+        state.completedLocks = Math.max(state.completedLocks, state.lockIndex + 1);
+        state.message =
+          state.lockIndex === CONFIG.locks.length - 1
+            ? "All four elemental locks are open. The garden is restored!"
+            : `${lock.name} lock open. ${CONFIG.locks[state.lockIndex + 1].name} is unlocked!`;
         status.textContent = state.message;
       } else {
-        state.message = `${CONFIG.spectrum[index].name} line aligned · ${progress} of ${CONFIG.targetBands.length}.`;
+        state.message = `${CONFIG.spectrum[index].name} line aligned · ${progress} of ${lock.targetBands.length}.`;
         status.textContent = state.message;
       }
       return;
     }
 
+    state.selectedBands.clear();
     state.errorBand = index;
     state.errorUntil = state.elapsed + 0.8;
-    state.message = `${CONFIG.spectrum[index].name} is not an absorption line. Follow the dark gaps.`;
+    state.message = `${CONFIG.spectrum[index].name} is incorrect. This lock's attempt has reset.`;
     status.textContent = state.message;
   }
 
@@ -196,14 +233,21 @@
     }
 
     if (state.scene === "garden") {
-      for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
-        if (keysPressed.has(`Digit${index + 1}`) || keysPressed.has(`Numpad${index + 1}`)) {
-          chooseBand(index);
+      if (state.solved && (keysPressed.has("Enter") || keysPressed.has("Space"))) {
+        if (state.lockIndex === CONFIG.locks.length - 1) {
+          restartProgression();
+          status.textContent = "New journey. Fire lock 1 of 4 is active.";
+        } else {
+          advanceLock();
         }
-      }
-      if (keysPressed.has("KeyR") && state.solved) {
-        resetPuzzle();
-        status.textContent = "Puzzle reset. Match the three dark absorption lines.";
+      } else if (state.solved && keysPressed.has("KeyR")) {
+        replayCurrentLock();
+      } else if (!state.solved) {
+        for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
+          if (keysPressed.has(`Digit${index + 1}`) || keysPressed.has(`Numpad${index + 1}`)) {
+            chooseBand(index);
+          }
+        }
       }
     }
 
@@ -220,8 +264,12 @@
         state.solved &&
         isInsideRect(input.pointer.x, input.pointer.y, CONFIG.retryButton)
       ) {
-        resetPuzzle();
-        status.textContent = "Puzzle reset. Match the three dark absorption lines.";
+        if (state.lockIndex === CONFIG.locks.length - 1) {
+          restartProgression();
+          status.textContent = "New journey. Fire lock 1 of 4 is active.";
+        } else {
+          advanceLock();
+        }
       } else if (state.scene === "garden") {
         const { x, y, width, height, gap } = CONFIG.bandButtons;
         for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
@@ -248,8 +296,8 @@
       state.errorBand = -1;
       if (!state.solved) {
         state.message = state.selectedBands.size
-          ? `${state.selectedBands.size} of ${CONFIG.targetBands.length} lines aligned.`
-          : "Match the three dark lines in the target spectrum.";
+          ? `${state.selectedBands.size} of ${currentLock().targetBands.length} lines aligned.`
+          : `Attempt reset. Match ${currentLock().name.toLowerCase()}'s dark lines.`;
         status.textContent = state.message;
       }
     }
@@ -548,6 +596,144 @@
     context.globalAlpha = 1;
   }
 
+  function drawElementSigil(element, x, y, size) {
+    context.save();
+    context.translate(x - size / 2, y - size / 2);
+    context.scale(size / 40, size / 40);
+    context.lineWidth = 2.4;
+    context.lineJoin = "round";
+    context.lineCap = "round";
+    context.strokeStyle = element.color;
+    context.fillStyle = element.color;
+
+    if (element.name === "Fire") {
+      context.beginPath();
+      context.moveTo(21, 3);
+      context.bezierCurveTo(22, 12, 34, 17, 33, 27);
+      context.bezierCurveTo(32, 38, 22, 40, 15, 36);
+      context.bezierCurveTo(4, 30, 10, 20, 15, 15);
+      context.bezierCurveTo(15, 23, 21, 23, 21, 3);
+      context.closePath();
+      context.fill();
+      context.fillStyle = "#fff0ce";
+      context.beginPath();
+      context.moveTo(22, 23);
+      context.bezierCurveTo(29, 30, 23, 36, 19, 35);
+      context.bezierCurveTo(14, 34, 16, 29, 22, 23);
+      context.fill();
+    } else if (element.name === "Water") {
+      context.beginPath();
+      context.moveTo(20, 3);
+      context.bezierCurveTo(16, 11, 7, 21, 7, 27);
+      context.bezierCurveTo(7, 36, 13, 39, 20, 39);
+      context.bezierCurveTo(27, 39, 33, 36, 33, 27);
+      context.bezierCurveTo(33, 21, 24, 11, 20, 3);
+      context.closePath();
+      context.fill();
+      context.strokeStyle = "#e6f7f5";
+      context.lineWidth = 1.8;
+      context.beginPath();
+      context.moveTo(12, 28);
+      context.quadraticCurveTo(17, 24, 22, 28);
+      context.quadraticCurveTo(27, 32, 30, 28);
+      context.stroke();
+    } else if (element.name === "Earth") {
+      context.beginPath();
+      context.moveTo(4, 34);
+      context.lineTo(15, 15);
+      context.lineTo(21, 24);
+      context.lineTo(28, 12);
+      context.lineTo(37, 34);
+      context.closePath();
+      context.fill();
+      context.strokeStyle = "#edf2d7";
+      context.lineWidth = 1.7;
+      context.beginPath();
+      context.moveTo(13, 31);
+      context.quadraticCurveTo(17, 22, 27, 20);
+      context.quadraticCurveTo(26, 30, 17, 32);
+      context.stroke();
+    } else {
+      context.beginPath();
+      context.moveTo(4, 13);
+      context.bezierCurveTo(12, 6, 20, 6, 27, 13);
+      context.bezierCurveTo(33, 19, 26, 24, 20, 20);
+      context.stroke();
+      context.beginPath();
+      context.moveTo(7, 23);
+      context.bezierCurveTo(15, 16, 23, 17, 31, 23);
+      context.bezierCurveTo(36, 27, 31, 34, 25, 30);
+      context.stroke();
+      context.beginPath();
+      context.moveTo(13, 33);
+      context.quadraticCurveTo(19, 27, 25, 33);
+      context.stroke();
+    }
+
+    context.restore();
+  }
+
+  function drawElementEffects(element) {
+    const centerX = 578;
+    const centerY = 404;
+    if (element.name === "Fire") {
+      const glow = context.createRadialGradient(centerX, centerY, 2, centerX, centerY, 112);
+      glow.addColorStop(0, "rgb(240 162 85 / 18%)");
+      glow.addColorStop(1, "rgb(240 162 85 / 0%)");
+      context.fillStyle = glow;
+      context.fillRect(centerX - 112, centerY - 112, 224, 224);
+      if (!reducedMotion) {
+        for (let index = 0; index < 5; index += 1) {
+          const phase = state.elapsed * 0.8 + index * 1.25;
+          const sparkX = centerX + Math.sin(phase * 1.7) * (20 + index * 8);
+          const sparkY = centerY - ((phase * 19 + index * 13) % 76);
+          context.fillStyle = index % 2 ? "#f8c071" : "#ffe3a3";
+          context.globalAlpha = 0.35 + (Math.sin(phase) + 1) * 0.2;
+          context.beginPath();
+          context.arc(sparkX, sparkY, 2 + (index % 2), 0, Math.PI * 2);
+          context.fill();
+        }
+        context.globalAlpha = 1;
+      }
+    } else if (element.name === "Water") {
+      context.strokeStyle = element.color;
+      context.lineWidth = 1.5;
+      for (let index = 0; index < 3; index += 1) {
+        const phase = reducedMotion ? 0.5 : (state.elapsed * 0.38 + index / 3) % 1;
+        const radius = 28 + phase * 90;
+        context.globalAlpha = (1 - phase) * 0.34;
+        context.beginPath();
+        context.ellipse(centerX, centerY, radius, radius * 0.35, 0, 0, Math.PI * 2);
+        context.stroke();
+      }
+      context.globalAlpha = 1;
+    } else if (element.name === "Earth") {
+      context.fillStyle = "rgb(145 173 107 / 30%)";
+      for (let index = 0; index < 5; index += 1) {
+        const x = 604 + index * 18;
+        const y = 475 + Math.sin(index * 2.4) * 5;
+        context.beginPath();
+        context.ellipse(x, y, 11, 4, -0.3, 0, Math.PI * 2);
+        context.fill();
+      }
+      context.fillStyle = "rgb(190 205 136 / 58%)";
+      context.beginPath();
+      context.ellipse(641, 481, 26, 3, 0, 0, Math.PI * 2);
+      context.fill();
+    } else {
+      context.strokeStyle = "rgb(198 214 232 / 34%)";
+      context.lineWidth = 2;
+      for (let index = 0; index < 3; index += 1) {
+        const offset = reducedMotion ? 0 : (state.elapsed * 24 + index * 37) % 80;
+        const y = 365 + index * 31;
+        context.beginPath();
+        context.moveTo(197 - offset, y);
+        context.bezierCurveTo(340 - offset, y - 16, 445 - offset, y + 15, 560 - offset, y - 2);
+        context.stroke();
+      }
+    }
+  }
+
   function drawLightSource() {
     const glow = context.createRadialGradient(184, 405, 3, 184, 405, 82);
     glow.addColorStop(0, "rgb(255 235 167 / 38%)");
@@ -674,37 +860,37 @@
     context.stroke();
   }
 
-  function drawTargetPanel() {
-    drawPanel(76, 158, 430, 119);
+  function drawTargetPanel(element) {
+    drawPanel(76, 170, 430, 119);
     context.textAlign = "left";
     context.textBaseline = "middle";
-    context.fillStyle = "#e8dfc5";
+    context.fillStyle = element.color;
     context.font = "13px Georgia, serif";
-    context.fillText("TARGET ABSORPTION LINES", 96, 180);
+    context.fillText(`${element.name.toUpperCase()} · TARGET ABSORPTION LINES`, 96, 192);
     context.fillStyle = "rgb(231 221 194 / 68%)";
     context.font = "11px Georgia, serif";
-    context.fillText("Select the colored bands beneath its dark gaps", 96, 198);
+    context.fillText("Select the colored bands beneath its dark gaps", 96, 210);
 
     const x = 96;
-    const y = 211;
+    const y = 223;
     const width = 386;
     const bandWidth = width / CONFIG.spectrum.length;
     for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
       context.fillStyle = CONFIG.spectrum[index].color;
       context.fillRect(x + index * bandWidth, y, bandWidth - 2, 20);
-      if (CONFIG.targetBands.includes(index)) {
+      if (element.targetBands.includes(index)) {
         context.fillStyle = "#18211d";
         context.fillRect(x + index * bandWidth + bandWidth * 0.43, y - 2, 5, 24);
       }
       context.fillStyle = "#d8cfb4";
       context.textAlign = "center";
       context.font = "10px Georgia, serif";
-      context.fillText(String(index + 1), x + index * bandWidth + bandWidth / 2, 246);
+      context.fillText(String(index + 1), x + index * bandWidth + bandWidth / 2, 258);
     }
   }
 
-  function drawLock(x, y, unlocked) {
-    const color = unlocked ? "#a8d58a" : "#c8b880";
+  function drawLock(x, y, unlocked, element) {
+    const color = unlocked ? element.color : "#c8b880";
     context.strokeStyle = color;
     context.lineWidth = 4;
     context.beginPath();
@@ -712,7 +898,7 @@
     context.lineTo(x + 12, y + 10);
     context.stroke();
 
-    context.fillStyle = unlocked ? "#456747" : "#70644a";
+    context.fillStyle = unlocked ? "rgb(38 60 43 / 95%)" : "#70644a";
     context.strokeStyle = color;
     context.lineWidth = 1.5;
     context.beginPath();
@@ -727,39 +913,107 @@
   }
 
   function drawProgressPanel() {
-    drawPanel(824, 158, 380, 119);
+    const element = currentLock();
+    drawPanel(824, 170, 380, 119);
     context.textAlign = "left";
     context.textBaseline = "middle";
-    context.fillStyle = "#e8dfc5";
+    context.fillStyle = element.color;
     context.font = "13px Georgia, serif";
-    context.fillText("MOSS ELEMENTAL LOCK", 846, 180);
+    context.fillText(`${element.name.toUpperCase()} ELEMENTAL LOCK`, 846, 192);
     context.fillStyle = "rgb(231 221 194 / 70%)";
     context.font = "11px Georgia, serif";
-    context.fillText("LINES ALIGNED", 846, 205);
+    context.fillText(`LOCK ${state.lockIndex + 1} OF ${CONFIG.locks.length} · LINES ALIGNED`, 846, 217);
     context.fillStyle = "#f0e5c9";
     context.font = "21px Georgia, serif";
-    context.fillText(`${state.selectedBands.size} / ${CONFIG.targetBands.length}`, 846, 232);
+    context.fillText(`${state.selectedBands.size} / ${element.targetBands.length}`, 846, 245);
 
     const progressX = 906;
-    for (let index = 0; index < CONFIG.targetBands.length; index += 1) {
+    for (let index = 0; index < element.targetBands.length; index += 1) {
       const complete = index < state.selectedBands.size;
-      context.fillStyle = complete ? "#a8d58a" : "rgb(220 213 188 / 19%)";
+      context.fillStyle = complete ? element.color : "rgb(220 213 188 / 19%)";
       context.beginPath();
-      context.roundRect(progressX + index * 48, 222, 38, 13, 3);
+      context.roundRect(progressX + index * 48, 235, 38, 13, 3);
       context.fill();
     }
 
     if (state.solved && !reducedMotion) {
       const pulse = (Math.sin(state.successElapsed * 5) + 1) / 2;
-      context.fillStyle = `rgba(168, 213, 138, ${0.08 + pulse * 0.22})`;
+      context.fillStyle = element.name === "Fire"
+        ? `rgba(240, 162, 85, ${0.08 + pulse * 0.22})`
+        : element.name === "Water"
+          ? `rgba(99, 203, 225, ${0.08 + pulse * 0.22})`
+          : element.name === "Earth"
+            ? `rgba(145, 173, 107, ${0.08 + pulse * 0.22})`
+            : `rgba(198, 214, 232, ${0.08 + pulse * 0.22})`;
       context.beginPath();
-      context.arc(1151, 218, 38 + pulse * 8, 0, Math.PI * 2);
+      context.arc(1151, 230, 38 + pulse * 8, 0, Math.PI * 2);
       context.fill();
     }
-    drawLock(1151, 203, state.solved);
+    drawElementSigil(element, 1151, 195, 25);
+    drawLock(1151, 226, state.solved, element);
+  }
+
+  function drawLockProgression() {
+    const positions = [300, 527, 753, 980];
+    const y = 143;
+    context.strokeStyle = "rgb(204 187 137 / 40%)";
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(positions[0], y);
+    context.lineTo(positions[positions.length - 1], y);
+    context.stroke();
+
+    CONFIG.locks.forEach((element, index) => {
+      const completed = index < state.completedLocks;
+      const active = index === state.lockIndex && !state.solved;
+      const nextUnlocked = state.solved && index === state.completedLocks;
+      const x = positions[index];
+      context.fillStyle = completed
+        ? "#416146"
+        : active
+          ? "rgb(24 39 33 / 98%)"
+          : nextUnlocked
+            ? "rgb(35 48 39 / 98%)"
+            : "rgb(26 36 32 / 96%)";
+      context.strokeStyle = completed
+        ? "#a8d58a"
+        : active || nextUnlocked
+          ? element.color
+          : "rgb(200 195 173 / 35%)";
+      context.lineWidth = active || nextUnlocked ? 2 : 1;
+      context.beginPath();
+      context.arc(x, y, 13, 0, Math.PI * 2);
+      context.fill();
+      context.stroke();
+
+      if (completed) {
+        context.fillStyle = "#e4f0cb";
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.font = "bold 13px Georgia, serif";
+        context.fillText("✓", x, y);
+      } else if (active || nextUnlocked) {
+        drawElementSigil(element, x, y, 17);
+      } else {
+        context.fillStyle = "rgb(200 195 173 / 55%)";
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.font = "11px Georgia, serif";
+        context.fillText("·", x, y);
+      }
+
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillStyle = completed || active || nextUnlocked
+        ? element.color
+        : "rgb(218 213 196 / 48%)";
+      context.font = "11px Georgia, serif";
+      context.fillText(element.name.toUpperCase(), x, y + 22);
+    });
   }
 
   function drawBandButtons() {
+    const element = currentLock();
     const { x, y, width, height, gap } = CONFIG.bandButtons;
     for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
       const band = CONFIG.spectrum[index];
@@ -778,7 +1032,7 @@
         : hovered
           ? "rgb(53 59 44 / 96%)"
           : "rgb(22 37 32 / 96%)";
-      context.strokeStyle = incorrect ? "#e77770" : selected ? "#b6d790" : band.color;
+      context.strokeStyle = incorrect ? "#e77770" : selected ? element.color : band.color;
       context.lineWidth = selected || hovered || incorrect ? 2 : 1;
       context.beginPath();
       context.roundRect(buttonX, y, width, height, 5);
@@ -816,29 +1070,33 @@
   }
 
   function drawGameplay() {
+    const element = currentLock();
+    drawElementEffects(element);
     drawLightSource();
     drawDispersion();
-    drawPanel(343, 35, 594, 96);
+    drawPanel(343, 30, 594, 94);
     context.textAlign = "center";
     context.textBaseline = "middle";
-    context.fillStyle = "#d8c28c";
+    context.fillStyle = "rgb(231 221 194 / 76%)";
     context.font = "11px Georgia, serif";
-    context.fillText("PHASE 02  ·  LIGHT ALIGNMENT", 640, 57);
-    context.fillStyle = "#f2e8cc";
+    context.fillText("PHASE 03  ·  ELEMENTAL LOCKS", 640, 49);
+    drawElementSigil(element, 420, 78, 35);
+    context.fillStyle = element.color;
     context.font = "27px Georgia, serif";
-    context.fillText("ALIGN THE SPECTRUM", 640, 85);
+    context.fillText(`${element.name.toUpperCase()} LOCK`, 656, 78);
     context.fillStyle = "#ded7bd";
     context.font = "13px Georgia, serif";
-    context.fillText("Find the three dark lines, then select their matching colors.", 640, 111);
+    context.fillText("Match the dark lines, then unlock the next element.", 640, 105);
 
-    drawTargetPanel();
+    drawLockProgression();
+    drawTargetPanel(element);
     drawProgressPanel();
     drawBandButtons();
 
     context.textAlign = "center";
     context.textBaseline = "middle";
     context.fillStyle = state.solved
-      ? "#c7e4a6"
+      ? element.color
       : state.errorBand !== -1
         ? "#f0a39a"
         : "#e4ddc6";
@@ -846,22 +1104,34 @@
     context.fillText(state.message, 640, 308);
 
     if (state.solved) {
-      context.fillStyle = "rgb(36 57 39 / 42%)";
+      context.fillStyle = `${element.color}38`;
       context.beginPath();
       context.arc(640, 388, 78 + (reducedMotion ? 0 : (state.successElapsed % 1.5) * 9), 0, Math.PI * 2);
       context.fill();
       context.textAlign = "center";
       context.textBaseline = "middle";
-      context.fillStyle = "#d5ecb5";
+      context.fillStyle = element.color;
       context.font = "17px Georgia, serif";
-      context.fillText("SPECTRUM RESTORED", 640, 377);
+      context.fillText(
+        state.lockIndex === CONFIG.locks.length - 1
+          ? "THE GARDEN IS RESTORED"
+          : `${element.name.toUpperCase()} LOCK OPEN`,
+        640,
+        377,
+      );
       context.fillStyle = "#f2e8cc";
       context.font = "12px Georgia, serif";
-      context.fillText("The garden answers in light.", 640, 399);
+      context.fillText(
+        state.lockIndex === CONFIG.locks.length - 1
+          ? "Every element shines in balance."
+          : `${CONFIG.locks[state.lockIndex + 1].name} lock unlocked.`,
+        640,
+        399,
+      );
 
       const { x, y, width, height } = CONFIG.retryButton;
       context.fillStyle = "#314a38";
-      context.strokeStyle = "#b6d790";
+      context.strokeStyle = element.color;
       context.lineWidth = 1.5;
       context.beginPath();
       context.roundRect(x, y, width, height, 4);
@@ -869,7 +1139,13 @@
       context.stroke();
       context.fillStyle = "#e2efca";
       context.font = "13px Georgia, serif";
-      context.fillText("PLAY AGAIN  ·  R", x + width / 2, y + height / 2);
+      context.fillText(
+        state.lockIndex === CONFIG.locks.length - 1
+          ? "PLAY AGAIN  ·  ENTER"
+          : `NEXT LOCK  ·  ${CONFIG.locks[state.lockIndex + 1].name.toUpperCase()}  ·  ENTER`,
+        x + width / 2,
+        y + height / 2,
+      );
     } else {
       context.fillStyle = "rgb(238 229 202 / 82%)";
       context.font = "12px Georgia, serif";
