@@ -6,6 +6,8 @@
     height: 720,
     maxDelta: 0.05,
     particleCount: 30,
+    maxEffectParticles: 72,
+    effectDuration: 1.2,
     rhythm: {
       bpm: 84,
       perfectWindow: 0.075,
@@ -52,6 +54,12 @@
     scene: "title",
     elapsed: 0,
     particles: [],
+    effectParticles: [],
+    unlockEffect: null,
+    lockTransition: null,
+    bandPulse: null,
+    incorrectFeedbackUntil: 0,
+    gardenRestoreElapsed: null,
     lockIndex: 0,
     completedLocks: 0,
     rhythmOrigin: 0,
@@ -71,6 +79,7 @@
     timingFeedback: "",
     timingOffset: 0,
     timingFeedbackUntil: 0,
+    timingFeedbackElapsed: 0,
   };
 
   function createAudioManager() {
@@ -481,6 +490,116 @@
   }
   state.particles = makeParticles();
 
+  function addEffectParticle(particle) {
+    state.effectParticles.push(particle);
+    if (state.effectParticles.length > CONFIG.maxEffectParticles) {
+      state.effectParticles.splice(0, state.effectParticles.length - CONFIG.maxEffectParticles);
+    }
+  }
+
+  function spawnElementBurst(elementName) {
+    if (reducedMotion) return;
+    const centerX = 578;
+    const centerY = 404;
+    const count = elementName === "Fire" ? 30 : elementName === "Water" ? 26 : 24;
+    const palettes = {
+      Fire: ["#ffb35f", "#f47b45", "#ffe0a0"],
+      Water: ["#67d9ed", "#83bfff", "#d8f7f4"],
+      Earth: ["#a9c879", "#d0b66a", "#eef0bd"],
+      Air: ["#dce8f1", "#9fcde2", "#f5f2d9"],
+    };
+    const colors = palettes[elementName] ?? palettes.Earth;
+
+    for (let index = 0; index < count; index += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 22 + Math.random() * 74;
+      let kind = "spark";
+      let vx = Math.cos(angle) * speed;
+      let vy = Math.sin(angle) * speed;
+      let gravity = 18;
+
+      if (elementName === "Fire") {
+        vx *= 0.42;
+        vy = -36 - Math.random() * 80;
+        gravity = 18;
+      } else if (elementName === "Water") {
+        kind = index < 6 ? "ripple" : "flow";
+        vx = 28 + Math.random() * 72;
+        vy = -18 + Math.random() * 36;
+        gravity = 2;
+      } else if (elementName === "Earth") {
+        kind = "ground";
+        vx = -46 + Math.random() * 92;
+        vy = -10 - Math.random() * 34;
+        gravity = 42;
+      } else {
+        kind = "float";
+        vx = -24 + Math.random() * 48;
+        vy = -30 - Math.random() * 48;
+        gravity = -6;
+      }
+
+      addEffectParticle({
+        kind,
+        x: centerX + (elementName === "Water" ? -24 : -10) + Math.random() * 20,
+        y: centerY + (elementName === "Earth" ? 46 : -2) + Math.random() * 18,
+        vx,
+        vy,
+        gravity,
+        drag: elementName === "Water" ? 0.985 : 0.98,
+        life: 0.55 + Math.random() * 0.65,
+        maxLife: 1.2,
+        size: 2 + Math.random() * 4,
+        color: colors[index % colors.length],
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+  }
+
+  function spawnGardenRestoration() {
+    if (reducedMotion) return;
+    for (let index = 0; index < 42; index += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = 80 + Math.random() * 240;
+      addEffectParticle({
+        kind: "restore",
+        x: 640 + Math.cos(angle) * radius,
+        y: 400 + Math.sin(angle) * radius * 0.55,
+        vx: -12 + Math.random() * 24,
+        vy: -18 - Math.random() * 30,
+        gravity: -4,
+        drag: 0.992,
+        life: 1.1 + Math.random() * 1.1,
+        maxLife: 2.2,
+        size: 2 + Math.random() * 3,
+        color: index % 3 === 0 ? "#e5d68f" : "#99c777",
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+  }
+
+  function updateEffectParticles(deltaTime) {
+    for (let index = state.effectParticles.length - 1; index >= 0; index -= 1) {
+      const particle = state.effectParticles[index];
+      particle.life -= deltaTime;
+      if (particle.life <= 0) {
+        state.effectParticles.splice(index, 1);
+        continue;
+      }
+      if (particle.kind === "ripple") {
+        particle.size += deltaTime * 46;
+        continue;
+      }
+      particle.vx *= Math.pow(particle.drag, deltaTime * 60);
+      particle.vy += particle.gravity * deltaTime;
+      particle.x += particle.vx * deltaTime;
+      particle.y += particle.vy * deltaTime;
+      if (particle.kind === "float" || particle.kind === "restore") {
+        particle.x += Math.sin(state.elapsed * 2.2 + particle.phase) * 8 * deltaTime;
+      }
+    }
+  }
+
   function enterScene(scene, inputTime = performance.now() / 1000) {
     if (state.scene === scene) return;
     state.scene = scene;
@@ -503,6 +622,11 @@
     state.selectedBands.clear();
     state.errorBand = -1;
     state.errorUntil = 0;
+    state.incorrectFeedbackUntil = 0;
+    state.bandPulse = null;
+    state.unlockEffect = null;
+    state.effectParticles.length = 0;
+    state.gardenRestoreElapsed = null;
     state.message = "Match the three dark lines in the target spectrum.";
     state.solved = false;
     state.successElapsed = 0;
@@ -523,6 +647,8 @@
     state.timingFeedback = "";
     state.timingOffset = 0;
     state.timingFeedbackUntil = 0;
+    state.timingFeedbackElapsed = 0;
+    state.lockTransition = null;
   }
 
   function replayCurrentLock() {
@@ -536,8 +662,15 @@
 
   function advanceLock() {
     if (!state.solved || state.lockIndex >= CONFIG.locks.length - 1) return;
+    const from = state.lockIndex;
     state.lockIndex += 1;
     resetPuzzle();
+    state.lockTransition = {
+      elapsed: 0,
+      duration: 0.62,
+      from,
+      to: state.lockIndex,
+    };
     status.textContent =
       `${currentLock().name} lock unlocked. Match its three dark absorption lines.`;
   }
@@ -600,6 +733,7 @@
     state.timingFeedback = result.judgment;
     state.timingOffset = result.offset;
     state.timingFeedbackUntil = result.elapsed + CONFIG.rhythm.feedbackDuration;
+    state.timingFeedbackElapsed = 0;
   }
 
   function chooseBand(index, inputTime) {
@@ -616,6 +750,7 @@
       state.comboPulse = 0;
       state.errorBand = index;
       state.errorUntil = state.elapsed + 0.8;
+      state.incorrectFeedbackUntil = state.elapsed + 0.8;
       state.message = `${CONFIG.spectrum[index].name} is incorrect. This lock's attempt has reset.`;
       announceRhythmInput();
       return;
@@ -637,6 +772,7 @@
     const isNewBand = !state.selectedBands.has(index);
     state.selectedBands.add(index);
     state.errorBand = -1;
+    state.bandPulse = { index, elapsed: 0, duration: 0.46 };
     if (isNewBand) {
       state.combo += 1;
       state.bestCombo = Math.max(state.bestCombo, state.combo);
@@ -656,6 +792,16 @@
         lock.name,
         0.12,
       );
+      state.unlockEffect = {
+        element: lock.name,
+        elapsed: 0,
+        duration: CONFIG.effectDuration,
+      };
+      spawnElementBurst(lock.name);
+      if (state.lockIndex === CONFIG.locks.length - 1) {
+        state.gardenRestoreElapsed = 0;
+        spawnGardenRestoration();
+      }
     } else {
       state.message = isNewBand
         ? `${CONFIG.spectrum[index].name} line aligned · ${progress} of ${lock.targetBands.length}.`
@@ -759,6 +905,25 @@
     }
 
     state.elapsed += deltaTime;
+    updateEffectParticles(deltaTime);
+    if (state.bandPulse) {
+      state.bandPulse.elapsed += deltaTime;
+      if (state.bandPulse.elapsed >= state.bandPulse.duration) state.bandPulse = null;
+    }
+    if (state.unlockEffect) {
+      state.unlockEffect.elapsed += deltaTime;
+      if (state.unlockEffect.elapsed >= state.unlockEffect.duration) state.unlockEffect = null;
+    }
+    if (state.lockTransition) {
+      state.lockTransition.elapsed += deltaTime;
+      if (state.lockTransition.elapsed >= state.lockTransition.duration) state.lockTransition = null;
+    }
+    if (state.gardenRestoreElapsed !== null && state.gardenRestoreElapsed < 2.4) {
+      state.gardenRestoreElapsed += deltaTime;
+    }
+    if (state.timingFeedback) {
+      state.timingFeedbackElapsed += deltaTime;
+    }
     if (state.scene === "garden") {
       if (state.rhythmNeedsSync) {
         state.rhythmTime = Math.max(0, frameTime - state.rhythmOrigin);
@@ -790,6 +955,9 @@
         status.textContent = state.message;
       }
     }
+    if (state.incorrectFeedbackUntil && state.elapsed >= state.incorrectFeedbackUntil) {
+      state.incorrectFeedbackUntil = 0;
+    }
     if (state.solved && !reducedMotion) {
       state.successElapsed += deltaTime;
     }
@@ -800,6 +968,7 @@
   }
 
   function drawBackground() {
+    const ambientPulse = reducedMotion ? 0 : (Math.sin(state.elapsed * 0.18) + 1) * 0.5;
     const sky = context.createLinearGradient(0, 0, 0, 530);
     sky.addColorStop(0, "#172a27");
     sky.addColorStop(0.58, "#294438");
@@ -808,16 +977,16 @@
     context.fillRect(0, 0, CONFIG.width, CONFIG.height);
 
     const glow = context.createRadialGradient(642, 338, 16, 642, 338, 465);
-    glow.addColorStop(0, "rgb(202 185 128 / 17%)");
+    glow.addColorStop(0, `rgb(202 185 128 / ${14 + ambientPulse * 7}%)`);
     glow.addColorStop(1, "rgb(202 185 128 / 0%)");
     context.fillStyle = glow;
     context.fillRect(120, 35, 1040, 500);
 
-    context.fillStyle = "rgb(234 218 161 / 13%)";
+    context.fillStyle = `rgb(234 218 161 / ${10 + ambientPulse * 5}%)`;
     context.beginPath();
     context.arc(975, 222, 54, 0, Math.PI * 2);
     context.fill();
-    context.fillStyle = "rgb(236 224 179 / 65%)";
+    context.fillStyle = `rgb(236 224 179 / ${55 + ambientPulse * 12}%)`;
     context.beginPath();
     context.arc(975, 222, 29, 0, Math.PI * 2);
     context.fill();
@@ -991,6 +1160,11 @@
     context.ellipse(641, 493, 38, 9, 0, 0, Math.PI * 2);
     context.fill();
 
+    const branchSway = reducedMotion ? 0 : Math.sin(state.elapsed * 0.55) * 0.006;
+    context.save();
+    context.translate(641, 496);
+    context.rotate(branchSway);
+    context.translate(-641, -496);
     context.lineCap = "round";
     context.lineJoin = "round";
     context.strokeStyle = "#725638";
@@ -1064,6 +1238,7 @@
       context.ellipse(x, y, 3.2, 1.8, -0.45, 0, Math.PI * 2);
       context.fill();
     }
+    context.restore();
   }
 
   function drawAmbientParticles() {
@@ -1084,6 +1259,172 @@
       }
     }
     context.globalAlpha = 1;
+  }
+
+  function drawEffectParticles() {
+    for (const particle of state.effectParticles) {
+      const progress = Math.max(0, particle.life / particle.maxLife);
+      context.globalAlpha = Math.min(1, progress * 1.8);
+      context.fillStyle = particle.color;
+      context.strokeStyle = particle.color;
+
+      if (particle.kind === "ripple") {
+        context.lineWidth = 1.5;
+        context.beginPath();
+        context.ellipse(particle.x, particle.y, particle.size, particle.size * 0.35, 0, 0, Math.PI * 2);
+        context.stroke();
+      } else if (particle.kind === "flow") {
+        context.lineWidth = 1.2;
+        context.beginPath();
+        context.moveTo(particle.x - particle.vx * 0.09, particle.y - particle.vy * 0.09);
+        context.lineTo(particle.x, particle.y);
+        context.stroke();
+        context.beginPath();
+        context.arc(particle.x, particle.y, particle.size * 0.55, 0, Math.PI * 2);
+        context.fill();
+      } else if (particle.kind === "ground") {
+        context.beginPath();
+        context.ellipse(particle.x, particle.y, particle.size * 1.7, particle.size * 0.55, -0.2, 0, Math.PI * 2);
+        context.fill();
+      } else {
+        context.beginPath();
+        context.arc(particle.x, particle.y, particle.size * (0.55 + progress * 0.45), 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+    context.globalAlpha = 1;
+  }
+
+  function drawUnlockEffect() {
+    const effect = state.unlockEffect;
+    if (!effect) return;
+    const progress = reducedMotion ? 0.5 : Math.min(1, effect.elapsed / effect.duration);
+    const fade = Math.sin(Math.min(1, progress) * Math.PI);
+    const centerX = 578;
+    const centerY = 404;
+    const colors = {
+      Fire: ["#f0a255", "#ffe0a0"],
+      Water: ["#63cbe1", "#d8f7f4"],
+      Earth: ["#91ad6b", "#d0b66a"],
+      Air: ["#c6d6e8", "#eff8ff"],
+    };
+    const [primary, highlight] = colors[effect.element] ?? colors.Earth;
+    context.save();
+    context.globalAlpha = fade * 0.78;
+
+    if (effect.element === "Fire") {
+      const glow = context.createRadialGradient(centerX, centerY, 4, centerX, centerY, 118);
+      glow.addColorStop(0, `${highlight}88`);
+      glow.addColorStop(0.45, `${primary}55`);
+      glow.addColorStop(1, `${primary}00`);
+      context.fillStyle = glow;
+      context.fillRect(centerX - 118, centerY - 118, 236, 236);
+      context.strokeStyle = highlight;
+      context.lineWidth = 2;
+      for (let index = 0; index < 3; index += 1) {
+        const radius = 18 + progress * (58 + index * 24);
+        context.beginPath();
+        context.arc(centerX, centerY, radius, 0.15 + index * 0.3, Math.PI * 1.25 + index * 0.3);
+        context.stroke();
+      }
+    } else if (effect.element === "Water") {
+      context.strokeStyle = primary;
+      context.lineWidth = 2;
+      for (let index = 0; index < 4; index += 1) {
+        const radius = 22 + progress * (62 + index * 18);
+        context.beginPath();
+        context.ellipse(centerX, centerY + 8, radius, radius * 0.34, 0, 0, Math.PI * 2);
+        context.stroke();
+      }
+      context.strokeStyle = highlight;
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.moveTo(centerX - 88, centerY + 22);
+      context.bezierCurveTo(centerX - 28, centerY - 6, centerX + 28, centerY + 38, centerX + 92, centerY + 5);
+      context.stroke();
+    } else if (effect.element === "Earth") {
+      context.fillStyle = `${primary}55`;
+      context.beginPath();
+      context.ellipse(centerX, centerY + 51, 34 + progress * 76, 8 + progress * 15, 0, 0, Math.PI * 2);
+      context.fill();
+      context.strokeStyle = highlight;
+      context.lineWidth = 2;
+      context.beginPath();
+      context.moveTo(centerX - 82, centerY + 53);
+      context.quadraticCurveTo(centerX, centerY + 38 - progress * 12, centerX + 82, centerY + 53);
+      context.stroke();
+    } else {
+      context.strokeStyle = primary;
+      context.lineWidth = 2;
+      for (let index = 0; index < 3; index += 1) {
+        const radius = 22 + progress * (68 + index * 22);
+        context.beginPath();
+        context.arc(centerX, centerY, radius, 0, Math.PI * 2);
+        context.stroke();
+      }
+      context.fillStyle = highlight;
+      for (let index = 0; index < 5; index += 1) {
+        const angle = index * 1.26 + progress * 0.4;
+        const radius = 30 + progress * 72;
+        context.beginPath();
+        context.arc(
+          centerX + Math.cos(angle) * radius,
+          centerY + Math.sin(angle) * radius * 0.7,
+          2.5,
+          0,
+          Math.PI * 2,
+        );
+        context.fill();
+      }
+    }
+    context.restore();
+  }
+
+  function drawGardenRestoration() {
+    if (state.gardenRestoreElapsed === null || state.gardenRestoreElapsed >= 2.4) return;
+    const progress = reducedMotion ? 0.5 : state.gardenRestoreElapsed / 2.4;
+    const fade = Math.sin(Math.min(1, progress) * Math.PI);
+    const glow = context.createRadialGradient(640, 370, 20, 640, 370, 320);
+    glow.addColorStop(0, `rgb(226 224 167 / ${fade * 18}%)`);
+    glow.addColorStop(0.55, `rgb(132 184 113 / ${fade * 10}%)`);
+    glow.addColorStop(1, "rgb(132 184 113 / 0%)");
+    context.fillStyle = glow;
+    context.fillRect(320, 55, 640, 635);
+
+    context.strokeStyle = `rgb(213 224 164 / ${fade * 54}%)`;
+    context.lineWidth = 2;
+    for (let index = 0; index < 3; index += 1) {
+      const radius = 55 + progress * (120 + index * 74);
+      context.beginPath();
+      context.arc(640, 390, radius, 0, Math.PI * 2);
+      context.stroke();
+    }
+  }
+
+  function drawLockTransition() {
+    const transition = state.lockTransition;
+    if (!transition) return;
+    const progress = reducedMotion ? 0.5 : Math.min(1, transition.elapsed / transition.duration);
+    const fade = Math.sin(progress * Math.PI);
+    const from = CONFIG.locks[transition.from];
+    const to = CONFIG.locks[transition.to];
+    const sweepX = 180 + progress * 920;
+
+    context.save();
+    context.globalAlpha = fade * 0.11;
+    const wash = context.createLinearGradient(sweepX - 170, 0, sweepX + 170, 0);
+    wash.addColorStop(0, `${from.color}00`);
+    wash.addColorStop(0.5, "#f4e9c5");
+    wash.addColorStop(1, `${to.color}00`);
+    context.fillStyle = wash;
+    context.fillRect(sweepX - 170, 122, 340, 430);
+    context.globalAlpha = fade * 0.28;
+    context.strokeStyle = to.color;
+    context.lineWidth = 2;
+    context.beginPath();
+    context.arc(578, 404, 42 + progress * 42, 0, Math.PI * 2);
+    context.stroke();
+    context.restore();
   }
 
   function drawElementSigil(element, x, y, size) {
@@ -1257,12 +1598,17 @@
     context.fill();
 
     const beam = context.createLinearGradient(200, 0, 568, 0);
-    beam.addColorStop(0, "rgb(255 237 176 / 8%)");
-    beam.addColorStop(0.35, "rgb(255 244 204 / 72%)");
+    beam.addColorStop(0, "rgb(255 237 176 / 4%)");
+    beam.addColorStop(0.18, "rgb(255 244 204 / 38%)");
+    beam.addColorStop(0.58, "rgb(255 249 220 / 82%)");
     beam.addColorStop(1, "rgb(255 251 227 / 96%)");
+    context.save();
+    context.shadowColor = "rgb(255 232 170 / 52%)";
+    context.shadowBlur = 18;
     context.fillStyle = beam;
-    context.fillRect(200, 400, 368, 8);
-    context.fillStyle = "rgb(255 251 227 / 78%)";
+    context.fillRect(200, 398, 368, 12);
+    context.restore();
+    context.fillStyle = "rgb(255 253 234 / 88%)";
     context.fillRect(208, 403, 348, 2);
 
     const pulseX = reducedMotion ? 378 : 211 + ((state.elapsed * 155) % 335);
@@ -1276,8 +1622,9 @@
     const prismX = 578;
     const prismY = 404;
     const spread = context.createLinearGradient(prismX, prismY, 1128, prismY);
-    spread.addColorStop(0, "rgb(255 255 255 / 27%)");
-    spread.addColorStop(1, "rgb(255 255 255 / 2%)");
+    spread.addColorStop(0, "rgb(255 255 255 / 32%)");
+    spread.addColorStop(0.22, "rgb(245 235 201 / 14%)");
+    spread.addColorStop(1, "rgb(255 255 255 / 1%)");
     context.fillStyle = spread;
     context.beginPath();
     context.moveTo(prismX, prismY);
@@ -1289,13 +1636,20 @@
     for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
       const band = CONFIG.spectrum[index];
       const endY = 350 + index * 18;
+      const bandBeam = context.createLinearGradient(prismX + 30, prismY, 1126, endY);
+      bandBeam.addColorStop(0, "rgb(255 255 240 / 38%)");
+      bandBeam.addColorStop(0.22, band.color);
+      bandBeam.addColorStop(1, `${band.color}d9`);
       context.globalAlpha = state.solved ? 0.9 : 0.62;
-      context.strokeStyle = band.color;
-      context.lineWidth = state.selectedBands.has(index) ? 5 : 3;
+      context.strokeStyle = bandBeam;
+      context.lineWidth = state.selectedBands.has(index) ? 7 : 4;
+      context.shadowColor = band.color;
+      context.shadowBlur = state.selectedBands.has(index) ? 12 : 3;
       context.beginPath();
       context.moveTo(prismX + 30, prismY);
       context.lineTo(1126, endY);
       context.stroke();
+      context.shadowBlur = 0;
 
       if (!reducedMotion && !state.solved) {
         const progress = (state.elapsed * 0.42 + index * 0.12) % 1;
@@ -1366,11 +1720,31 @@
     const width = 386;
     const bandWidth = width / CONFIG.spectrum.length;
     for (let index = 0; index < CONFIG.spectrum.length; index += 1) {
-      context.fillStyle = CONFIG.spectrum[index].color;
+      const bandGradient = context.createLinearGradient(
+        x + index * bandWidth,
+        y,
+        x + (index + 1) * bandWidth,
+        y,
+      );
+      bandGradient.addColorStop(0, `${CONFIG.spectrum[index].color}a8`);
+      bandGradient.addColorStop(0.5, CONFIG.spectrum[index].color);
+      bandGradient.addColorStop(1, `${CONFIG.spectrum[index].color}66`);
+      context.fillStyle = bandGradient;
       context.fillRect(x + index * bandWidth, y, bandWidth - 2, 20);
       if (element.targetBands.includes(index)) {
+        context.save();
+        context.shadowColor = "#f3e8c5";
+        context.shadowBlur = 5;
         context.fillStyle = "#18211d";
-        context.fillRect(x + index * bandWidth + bandWidth * 0.43, y - 2, 5, 24);
+        context.fillRect(x + index * bandWidth + bandWidth * 0.43, y - 3, 7, 26);
+        context.shadowBlur = 0;
+        context.strokeStyle = "rgb(245 235 204 / 72%)";
+        context.lineWidth = 1;
+        context.beginPath();
+        context.moveTo(x + index * bandWidth + bandWidth * 0.43 - 1, y - 2);
+        context.lineTo(x + index * bandWidth + bandWidth * 0.43 - 1, y + 22);
+        context.stroke();
+        context.restore();
       }
       context.fillStyle = "#d8cfb4";
       context.textAlign = "center";
@@ -1522,13 +1896,65 @@
       late: "#f08c78",
     };
     const label = state.timingFeedback;
-    if (!label || state.rhythmTime >= state.timingFeedbackUntil) return;
+    if (label && state.rhythmTime < state.timingFeedbackUntil) {
+      const progress = reducedMotion
+        ? 0.5
+        : Math.min(1, state.timingFeedbackElapsed / CONFIG.rhythm.feedbackDuration);
+      const alpha = Math.min(1, progress * 5) * (1 - Math.pow(progress, 3));
+      const centerX = 640;
+      const centerY = 330;
+      context.save();
+      context.globalAlpha = alpha;
+      context.strokeStyle = feedbackColors[label];
+      context.fillStyle = feedbackColors[label];
+      context.lineWidth = 2;
 
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.fillStyle = feedbackColors[label];
-    context.font = "bold 13px Georgia, serif";
-    context.fillText(formatTimingFeedback(label, state.timingOffset), 640, 330);
+      if (label === "perfect") {
+        context.beginPath();
+        context.arc(centerX, centerY, 17 + progress * 11, 0, Math.PI * 2);
+        context.stroke();
+        context.beginPath();
+        context.arc(centerX, centerY, 5, 0, Math.PI * 2);
+        context.fill();
+      } else if (label === "good") {
+        context.beginPath();
+        context.roundRect(centerX - 27 - progress * 9, centerY - 17, 54 + progress * 18, 34, 17);
+        context.stroke();
+      } else {
+        const direction = label === "early" ? -1 : 1;
+        context.beginPath();
+        context.moveTo(centerX - direction * 22, centerY);
+        context.lineTo(centerX + direction * 12, centerY);
+        context.moveTo(centerX + direction * 12, centerY);
+        context.lineTo(centerX + direction * 4, centerY - 7);
+        context.moveTo(centerX + direction * 12, centerY);
+        context.lineTo(centerX + direction * 4, centerY + 7);
+        context.stroke();
+      }
+
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.font = "bold 13px Georgia, serif";
+      context.fillText(formatTimingFeedback(label, state.timingOffset), centerX, centerY);
+      context.restore();
+    }
+
+    if (state.incorrectFeedbackUntil > state.elapsed) {
+      const remaining = (state.incorrectFeedbackUntil - state.elapsed) / 0.8;
+      context.save();
+      context.globalAlpha = Math.min(1, remaining * 2);
+      context.strokeStyle = "#f09b91";
+      context.lineWidth = 2;
+      context.beginPath();
+      context.arc(640, 330, 24 + (1 - remaining) * 14, 0, Math.PI * 2);
+      context.stroke();
+      context.fillStyle = "#f4c2ba";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.font = "bold 12px Georgia, serif";
+      context.fillText("INCORRECT · NO MATCH", 640, 330);
+      context.restore();
+    }
   }
 
   function drawLockProgression() {
@@ -1605,6 +2031,9 @@
         height,
       });
 
+      context.save();
+      context.shadowColor = selected ? element.color : hovered ? band.color : "transparent";
+      context.shadowBlur = selected ? 12 : hovered ? 7 : 0;
       context.fillStyle = selected
         ? "rgb(41 66 48 / 96%)"
         : hovered
@@ -1616,9 +2045,18 @@
       context.roundRect(buttonX, y, width, height, 5);
       context.fill();
       context.stroke();
+      context.restore();
 
-      context.fillStyle = band.color;
+      const bandGradient = context.createLinearGradient(buttonX, y, buttonX + width, y);
+      bandGradient.addColorStop(0, `${band.color}88`);
+      bandGradient.addColorStop(0.5, band.color);
+      bandGradient.addColorStop(1, `${band.color}88`);
+      context.fillStyle = bandGradient;
       context.fillRect(buttonX + 2, y + 2, width - 4, 7);
+      if (hovered) {
+        context.fillStyle = "rgb(255 249 224 / 28%)";
+        context.fillRect(buttonX + 5, y + 4, width - 10, 1);
+      }
       context.textAlign = "left";
       context.textBaseline = "middle";
       context.fillStyle = "#e4dcc5";
@@ -1634,6 +2072,22 @@
       context.fillText(band.wavelength, buttonX + width / 2, y + 52);
 
       if (selected) {
+        if (state.bandPulse?.index === index) {
+          const pulseProgress = reducedMotion
+            ? 0.5
+            : Math.min(1, state.bandPulse.elapsed / state.bandPulse.duration);
+          context.strokeStyle = `${element.color}${Math.round((1 - pulseProgress) * 255).toString(16).padStart(2, "0")}`;
+          context.lineWidth = 2;
+          context.beginPath();
+          context.roundRect(
+            buttonX - 4 - pulseProgress * 5,
+            y - 4 - pulseProgress * 5,
+            width + 8 + pulseProgress * 10,
+            height + 8 + pulseProgress * 10,
+            8,
+          );
+          context.stroke();
+        }
         context.fillStyle = "#c8e8a9";
         context.font = "bold 12px Georgia, serif";
         context.textAlign = "right";
@@ -1652,12 +2106,13 @@
     drawElementEffects(element);
     drawLightSource();
     drawDispersion();
+    drawUnlockEffect();
     drawPanel(343, 30, 594, 94);
     context.textAlign = "center";
     context.textBaseline = "middle";
     context.fillStyle = "rgb(231 221 194 / 76%)";
     context.font = "11px Georgia, serif";
-    context.fillText("PHASE 04  ·  RHYTHM & ELEMENTAL LOCKS", 640, 49);
+    context.fillText("PHASE 06  ·  LIVING SPECTROSCOPE", 640, 49);
     drawElementSigil(element, 420, 78, 35);
     context.fillStyle = element.color;
     context.font = "27px Georgia, serif";
@@ -1743,6 +2198,7 @@
     context.fillStyle = "#e8dfc5";
     context.font = "11px Georgia, serif";
     context.fillText("TITLE  ·  ESC", x + width / 2, y + height / 2);
+    drawLockTransition();
   }
 
   function drawButton() {
@@ -1827,7 +2283,9 @@
     drawShrub(354, 521, 0.72);
     drawShrub(926, 521, 0.75);
     drawMainTree();
+    drawGardenRestoration();
     drawAmbientParticles();
+    drawEffectParticles();
     if (state.scene === "title") {
       drawTitle();
       drawInstructions();
