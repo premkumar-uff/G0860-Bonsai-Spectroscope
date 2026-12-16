@@ -59,3 +59,5 @@ body {
   white-space: nowrap;
   border: 0;
 }
+#game-canvas { user-select: none; -webkit-user-select: none; }
+

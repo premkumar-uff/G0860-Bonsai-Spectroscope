@@ -2312,3 +2312,5 @@
 
   window.requestAnimationFrame(gameLoop);
 })();
+document.getElementById('game-canvas')?.addEventListener('contextmenu', (e) => e.preventDefault());
+
